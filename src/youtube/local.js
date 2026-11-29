@@ -18,6 +18,7 @@ import { frameWords, marksOf, themeWordsOf } from '../twitch/marks.js';
 import { analyzeFrame } from '../twitch/match.js';
 import { linesOf, ocrPool } from '../twitch/ocr.js';
 import { grid, merge, openings, STEP } from '../twitch/plan.js';
+import { inspectShowman, judgeHostBot, MINI_FILTER } from '../twitch/showman.js';
 import { collectHits, collectNames, judge } from '../twitch/verdict.js';
 import { parseChapterTimestamps } from './plan.js';
 
@@ -31,7 +32,35 @@ const MAX_OPENING_FRAMES = 10;
 const PROBE_FRACTIONS = [0.08, 0.24, 0.40, 0.56, 0.72, 0.88];
 const FORMAT_SELECTOR = 'bestvideo[height<=720][ext=mp4]/best[height<=720][ext=mp4]/bestvideo[height<=720]/best[height<=720]/best';
 const FFMPEG_TIMEOUT_MS = 35_000;
-const YTDLP_TIMEOUT_MS = 45_000;
+const YTDLP_TIMEOUT_MS = 75_000;
+const sleep = ms => new Promise(res => setTimeout(res, ms));
+
+/**
+ * Извлечь короткую и понятную причину сбоя внешней утилиты (yt-dlp / ffmpeg)
+ * без дампа командной строки и без длинных ссылок на видео/googlevideo.
+ */
+function cleanToolError(tool, err, timeoutMs) {
+	if (err?.killed || err?.signal === 'SIGTERM' || err?.code === 'ETIMEDOUT') {
+		return `таймаут ${tool} (${Math.round(timeoutMs / 1000)} с)`;
+	}
+	const stderr = String(err?.stderr || '').trim();
+	const lines = stderr.split(/\r?\n/).map(l => l.trim()).filter(Boolean);
+	let pick = lines.find(l => /^ERROR:/i.test(l))
+		|| lines.find(l => !/^WARNING:/i.test(l) && !/^\[debug\]/i.test(l))
+		|| lines.at(-1)
+		|| '';
+	if (!pick) {
+		const raw = String(err?.message || '').split(/\r?\n/).map(l => l.trim()).filter(l => l && !/^Command failed:/i.test(l));
+		pick = raw.at(-1) || '';
+	}
+	pick = pick
+		.replace(/https?:\/\/\S+/gi, '')
+		.replace(/[A-Za-z]:\\[^\s'"]+/g, '')
+		.replace(/\s+/g, ' ')
+		.trim();
+	if (!pick) return `сбой ${tool}${err?.code ? ` (код ${err.code})` : ''}`;
+	return pick.slice(0, 200);
+}
 
 export class AgeRestrictedError extends Error {
 	constructor(message) {
@@ -184,71 +213,97 @@ function workingCookiesFile(scanner) {
 async function resolveStreamUrl(videoId, scanner) {
 	// Без --no-warnings: предупреждения идут в stderr (stdout с -g остаётся чистым URL),
 	// зато при отказе видно настоящую причину (сбой JS-солвера EJS, SABR и т. п.).
-	const args = ['-f', FORMAT_SELECTOR, '-g', '--no-playlist'];
+	const args = [
+		'--socket-timeout', '15',
+		'--extractor-retries', '2',
+		'-f', FORMAT_SELECTOR,
+		'-g', '--no-playlist',
+	];
 	const ckFile = workingCookiesFile(scanner);
 	if (ckFile) args.push('--cookies', ckFile);
 	else if (scanner.cookiesFromBrowser) args.push('--cookies-from-browser', scanner.cookiesFromBrowser);
 	args.push(`https://www.youtube.com/watch?v=${videoId}`);
 
-	try {
-		const { stdout } = await execFileAsync(scanner.ytdlp, args, {
-			timeout: YTDLP_TIMEOUT_MS,
-			windowsHide: true,
-			maxBuffer: 1 << 20,
-		});
-		const url = String(stdout || '').trim().split(/\r?\n/).find(l => l.startsWith('http'));
-		if (!url) throw new Error('yt-dlp не вернул URL потока');
-		return url;
-	} catch (err) {
-		const stderr = String(err.stderr || '').trim();
-		const msg = `${stderr} ${err.message || ''}`.trim();
-		const rotated = /cookies are no longer valid|rotated in the browser/i.test(stderr);
-		const ckNote = scanner.cookies
-			? (rotated
-				? `cookies в ${path.basename(scanner.cookies)} ротированы браузером — экспортируйте из окна инкогнито и закройте его`
-				: `cookies в ${path.basename(scanner.cookies)} устарели или не авторизованы`)
-			: (scanner.cookiesFromBrowser ? `cookies из ${scanner.cookiesFromBrowser} не прошли проверку` : null);
-		if (/sign in to confirm your age|age[- ]restricted|inappropriate for some users/i.test(msg)) {
-			throw new AgeRestrictedError(ckNote ? `видео 18+ (${ckNote})` : 'видео 18+ (нужны cookies или Gemini)');
+	for (let attempt = 1; ; attempt++) {
+		try {
+			const { stdout } = await execFileAsync(scanner.ytdlp, args, {
+				timeout: YTDLP_TIMEOUT_MS,
+				windowsHide: true,
+				maxBuffer: 1 << 20,
+			});
+			const url = String(stdout || '').trim().split(/\r?\n/).find(l => l.startsWith('http'));
+			if (!url) throw new Error('yt-dlp не вернул URL потока');
+			return url;
+		} catch (err) {
+			const stderr = String(err.stderr || '').trim();
+			const msg = `${stderr} ${err.message || ''}`.trim();
+			const rotated = /cookies are no longer valid|rotated in the browser/i.test(stderr);
+			const ckNote = scanner.cookies
+				? (rotated
+					? `cookies в ${path.basename(scanner.cookies)} ротированы браузером — экспортируйте из окна инкогнито и закройте его`
+					: `cookies в ${path.basename(scanner.cookies)} устарели или не авторизованы`)
+				: (scanner.cookiesFromBrowser ? `cookies из ${scanner.cookiesFromBrowser} не прошли проверку` : null);
+			if (/sign in to confirm your age|age[- ]restricted|inappropriate for some users/i.test(msg)) {
+				throw new AgeRestrictedError(ckNote ? `видео 18+ (${ckNote})` : 'видео 18+ (нужны cookies или Gemini)');
+			}
+			if (/sign in to confirm you.{0,5}re not a bot|confirm you.{0,5}re not a bot/i.test(msg)) {
+				throw new LocalBotCheckError(ckNote
+					? `YouTube запросил проверку на бота (${ckNote} — обновите их или передайте --cookies-from-browser)`
+					: 'YouTube запросил проверку на бота (передайте --cookies или --cookies-from-browser)');
+			}
+			if (/n challenge solving failed|Signature solving failed|addOnDisposeCallback|Only images are available for download/i.test(msg)) {
+				const detail = stderr.split(/\r?\n/).find(l => /addOnDisposeCallback|challenge solving failed|Only images are available/i.test(l))?.slice(0, 180) || '';
+				throw new LocalExtractorError(`yt-dlp не смог решить JS-челлендж YouTube (обновите yt-dlp / yt-dlp-ejs)${detail ? `: ${detail}` : ''}`);
+			}
+			if (/video unavailable|private video|has been removed|account associated|members-only|join this channel|premieres in/i.test(msg)) {
+				const firstErr = cleanToolError('yt-dlp', err, YTDLP_TIMEOUT_MS);
+				throw new LocalVideoGoneError(firstErr);
+			}
+			const isTransient = Boolean(err.killed || err.signal === 'SIGTERM' || err.code === 'ETIMEDOUT'
+				|| /timed out|connection reset|remote end closed|HTTP Error 5\d\d|Unable to download webpage/i.test(stderr));
+			if (isTransient && attempt < 2) {
+				await sleep(2000);
+				continue;
+			}
+			const reason = cleanToolError('yt-dlp', err, YTDLP_TIMEOUT_MS);
+			const wrapped = new Error(reason.startsWith('таймаут') ? reason : `yt-dlp: ${reason}`);
+			if (/please sign in|requested format is not available/i.test(msg)) {
+				wrapped.systemic = true;
+			}
+			throw wrapped;
 		}
-		if (/sign in to confirm you.{0,5}re not a bot|confirm you.{0,5}re not a bot/i.test(msg)) {
-			throw new LocalBotCheckError(ckNote
-				? `YouTube запросил проверку на бота (${ckNote} — обновите их или передайте --cookies-from-browser)`
-				: 'YouTube запросил проверку на бота (передайте --cookies или --cookies-from-browser)');
-		}
-		if (/n challenge solving failed|Signature solving failed|addOnDisposeCallback|Only images are available for download/i.test(msg)) {
-			const detail = stderr.split(/\r?\n/).find(l => /addOnDisposeCallback|challenge solving failed|Only images are available/i.test(l))?.slice(0, 180) || '';
-			throw new LocalExtractorError(`yt-dlp не смог решить JS-челлендж YouTube (обновите yt-dlp / yt-dlp-ejs)${detail ? `: ${detail}` : ''}`);
-		}
-		if (/video unavailable|private video|has been removed|account associated|members-only|join this channel|premieres in/i.test(msg)) {
-			const firstErr = stderr.split(/\r?\n/).find(l => /^ERROR:/i.test(l)) || msg.split(/\r?\n/)[0];
-			throw new LocalVideoGoneError(firstErr.slice(0, 220));
-		}
-		const errLine = stderr.split(/\r?\n/).find(l => /^ERROR:/i.test(l))
-			|| msg.split(/\r?\n/).filter(Boolean).slice(-1)[0]
-			|| err.message;
-		const wrapped = new Error(`yt-dlp: ${String(errLine || '').slice(0, 220)}`);
-		if (/please sign in|requested format is not available/i.test(msg)) {
-			wrapped.systemic = true;
-		}
-		throw wrapped;
 	}
 }
 
-/** Выдернуть 1 кадр по времени t (в секундах) через Range-seek ffmpeg. */
+/** Выдернуть 1 кадр по времени t (в секундах) через Range-seek ffmpeg + срез левой панели 80×145 RGB24. */
 async function grabYoutubeFrame(ffmpeg, streamUrl, t, png) {
+	const rgbPath = `${png}.rgb`;
 	const args = [
 		'-hide_banner', '-loglevel', 'error', '-y',
 		'-reconnect', '1', '-reconnect_streamed', '1', '-reconnect_delay_max', '3',
 		'-ss', String(Math.max(0, Math.round(t))),
 		'-i', streamUrl,
-		'-frames:v', '1',
-		'-vf', 'scale=1280:-2',
-		png,
+		'-filter_complex', MINI_FILTER,
+		'-map', '[full]', '-frames:v', '1', png,
+		'-map', '[left]', '-frames:v', '1', '-f', 'rawvideo', '-pix_fmt', 'rgb24', rgbPath,
 	];
-	await execFileAsync(ffmpeg, args, { timeout: FFMPEG_TIMEOUT_MS, windowsHide: true });
-	if (!fs.existsSync(png) || fs.statSync(png).size === 0) {
-		throw new Error('ffmpeg не дал кадра');
+	for (let attempt = 1; ; attempt++) {
+		try {
+			await execFileAsync(ffmpeg, args, { timeout: FFMPEG_TIMEOUT_MS, windowsHide: true });
+			if (!fs.existsSync(png) || fs.statSync(png).size === 0) {
+				throw new Error('ffmpeg не дал кадра');
+			}
+			const rgb = fs.existsSync(rgbPath) ? fs.readFileSync(rgbPath) : null;
+			fs.rmSync(rgbPath, { force: true });
+			return rgb;
+		} catch (err) {
+			fs.rmSync(rgbPath, { force: true });
+			if (attempt < 2) {
+				await sleep(1000);
+				continue;
+			}
+			throw new Error(cleanToolError('ffmpeg', err, FFMPEG_TIMEOUT_MS));
+		}
 	}
 }
 
@@ -316,6 +371,7 @@ export async function scanYoutubeVideoLocal(video, ctx) {
 	}
 
 	const frames = new Map();
+	const showmanState = { cropTries: 0, maxCrops: 3, ffmpeg: scanner.ffmpeg, tmp: scanner.tmp };
 	let errors = 0;
 	let lastError = '';
 
@@ -329,11 +385,12 @@ export async function scanYoutubeVideoLocal(video, ctx) {
 				const t = todo[cursor++];
 				const png = path.join(scanner.tmp, `${video.id}_${t}.png`);
 				try {
-					await grabYoutubeFrame(scanner.ffmpeg, streamUrl, t, png);
+					const rgb = await grabYoutubeFrame(scanner.ffmpeg, streamUrl, t, png);
 					const tsv = await scanner.recognize(png);
 					const lines = linesOf(tsv);
+					const host = rgb ? await inspectShowman(rgb, lines, png, showmanState) : null;
 					const an = analyzeFrame(lines, ctx.index);
-					frames.set(t, { t, matches: an.matches, names: an.names, sign: an.sign, words: frameWords(lines) });
+					frames.set(t, { t, matches: an.matches, names: an.names, sign: an.sign, words: frameWords(lines), host });
 				} catch (e) {
 					errors++;
 					lastError = e.message;
@@ -429,6 +486,7 @@ export async function scanYoutubeVideoLocal(video, ctx) {
 
 	for (const p of verdict.packs) {
 		p.marks = marksOf(shot, p, themeWordsOf(ctx.index, p.key));
+		p.hostBot = judgeHostBot(shot, p);
 	}
 
 	return {

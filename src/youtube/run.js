@@ -10,7 +10,7 @@ import { buildIndex } from '../twitch/index.js';
 import { cleanVideoId, videosById } from './api.js';
 import { bridgeTwitchChannels, discover } from './discover.js';
 import { createYoutubeGemini, KeyBlockedError, QuotaExhaustedError } from './gemini.js';
-import { AgeRestrictedError, createLocalScanner, LocalBotCheckError, LocalExtractorError, scanYoutubeVideoLocal } from './local.js';
+import { AgeRestrictedError, createLocalScanner, LOCAL_PLAN_KEY, LocalBotCheckError, LocalExtractorError, scanYoutubeVideoLocal } from './local.js';
 import { details, markdown, writeSummary } from './report.js';
 import { scanYoutubeVideo } from './scan.js';
 import {
@@ -342,14 +342,14 @@ export async function run(o = options()) {
 							} else {
 								consecutiveSystemic = 0;
 							}
-							res = { status: 'error', engine: 'local', calls: 0, tokensIn: 0, frames: 0, signs: 0, error: err.message, packs: [], near: [], names: [], inside: [] };
+							res = { status: 'error', engine: 'local', calls: 0, tokensIn: 0, frames: 0, signs: 0, planKey: LOCAL_PLAN_KEY, error: err.message, packs: [], near: [], names: [], inside: [] };
 						}
 					}
 				}
 
 				results.push({ video: v, res, source: item.source });
 				const packNote = res.packs?.length
-					? `✅ ${res.packs.map(p => `#${p.pack.id} «${p.pack.name}» (${p.themes} тем)`).join(', ')}`
+					? `✅ ${res.packs.map(p => `#${p.pack.id} «${p.pack.name}» (${p.themes} тем${p.hostBot === 1 ? ', бот' : ''})`).join(', ')}`
 					: (res.status === 'done' ? (res.signs > 0 ? 'SIGame (вне базы)' : 'не SIGame') : `${res.status}: ${res.error || ''}`);
 				const metric = res.engine === 'local'
 					? `${res.frames || 0} кадр., ${Math.round((res.ms || 0) / 1000)} с`

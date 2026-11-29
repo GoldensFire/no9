@@ -766,6 +766,7 @@ CREATE TABLE IF NOT EXISTS pack_streams (
 	checked_at INTEGER NOT NULL,
 	marks TEXT,
 	game TEXT,
+	host_bot INTEGER,
 	PRIMARY KEY (vod_id, pack_key)
 );
 

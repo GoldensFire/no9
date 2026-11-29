@@ -236,11 +236,16 @@ export async function discover({
 	const publishedAfter = backfill || deep || days <= 0 ? 0 : now - days * 864e5;
 	const channelCutoff = (!backfill && !deep && publishedAfter > 0) ? now - Math.max(days, 14) * 864e5 : 0;
 	const baseMode = apiMode();
-	const useInnertubeSearch = preferInnertubeSearch || baseMode !== 'data-v3' || isDataQuotaHit();
+	// В локальном режиме и при глубоком обходе (backfill/deep) поиск и обход каналов
+	// идут через бесплатный InnerTube (search + browse не ловят bot-wall даже с облачных IP),
+	// сберегая суточную квоту Data API v3 (10 000 ед./сут) для videos.list (1 ед. за 50 видео),
+	// потому что именно InnerTube player блокируется проверкой на бота с датацентров.
+	const useInnertubeSearch = preferInnertubeSearch || backfill || deep || baseMode !== 'data-v3' || isDataQuotaHit();
+	const useInnertubeChannels = preferInnertubeSearch || backfill || deep || baseMode !== 'data-v3' || isDataQuotaHit();
 	// В Data API v3 страница поиска = 50 видео (и жёсткий лимит 100 вызовов/сут),
-	// а в InnerTube страница = ~20 видео и квоты нет: в локальном режиме сразу
+	// а в InnerTube страница = ~20 видео и квоты нет: в локальном и backfill-режимах сразу
 	// ищем через InnerTube (8 + 6 стр. на волне 1 и глубже на следующих волнах),
-	// а в облачном режиме при 403/429 автоматически переключаемся на InnerTube.
+	// а в ежедневном облачном режиме при 403/429 автоматически переключаемся на InnerTube.
 	const itDatePages = (backfill || deep)
 		? (waveDepth === 1 ? 8 : Math.min(25, 8 + waveDepth * 5))
 		: 1;
@@ -254,7 +259,7 @@ export async function discover({
 		: SEARCH_QUERIES;
 
 	const stats = {
-		mode: baseMode === 'data-v3' && useInnertubeSearch ? 'data-v3 + innertube-search' : baseMode,
+		mode: baseMode === 'data-v3' && useInnertubeSearch ? 'data-v3 (videos) + innertube (search/channels)' : baseMode,
 		searchQueries: 0,
 		searchCalls: 0,
 		searchRaw: 0,
@@ -369,6 +374,7 @@ export async function discover({
 					maxResults: depth,
 					channelTitle: ch.title || '',
 					publishedAfter: channelCutoff,
+					useInnertube: useInnertubeChannels,
 				});
 				stats.channelsChecked++;
 				stats.channelRaw += res.ids.length;
@@ -407,7 +413,10 @@ export async function discover({
 		}
 		const prev = known.get(id);
 		if (prev && !rescan) {
-			if (prev.status === 'done' || prev.status === 'gone' || prev.status === 'restricted') {
+			const geminiRestrictedForLocal = preferInnertubeSearch
+				&& prev.status === 'restricted'
+				&& String(prev.plan_key || '').startsWith('yt-');
+			if (!geminiRestrictedForLocal && (prev.status === 'done' || prev.status === 'gone' || prev.status === 'restricted')) {
 				skipped.seen++;
 				continue;
 			}
@@ -436,9 +445,10 @@ export async function discover({
 	if (isDataQuotaHit() && !stats.mode.includes('квота')) {
 		stats.mode = 'innertube (квота data-v3 исчерпана)';
 	}
-	// В локальном режиме, если InnerTube player вернул botCheck/сбой, но превью уже содержит
-	// название и длину >= 15 мин, всё равно пускаем видео в yt-dlp (он добудет поток сам)
-	if (preferInnertubeSearch) {
+	// Если InnerTube player вернул botCheck/сбой (в локальном режиме или при backfill без порога по дате),
+	// но превью из search/browse уже содержит название и длину >= 15 мин, всё равно пускаем видео
+	// в просмотр, чтобы проверка на бота не срезала сотни готовых кандидатов.
+	if (preferInnertubeSearch || channelCutoff === 0) {
 		const missingSet = new Set(missing);
 		for (const id of toFetch) {
 			if (videos.has(id) || missingSet.has(id)) continue;

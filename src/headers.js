@@ -110,9 +110,11 @@ const AVATARS = 'https://cdn.discordapp.com https://*.userapi.com https://*.vk.c
 
 /**
  * GIF, стикеры и мемы KLIPY в комментариях (см. cf/src/library/klipy.js
- * и web/klipy-picker.js): картинки раздаёт CDN static.klipy.com.
+ * и web/klipy-picker.js): API вызывается напрямую из браузера посетителя
+ * (требование правил интеграции KLIPY), а картинки раздаёт CDN static*.klipy.com.
  */
 const KLIPY = 'https://static.klipy.com https://*.klipy.com';
+const KLIPY_API = 'https://api.klipy.com';
 
 /**
  * Правило содержимого — вторая линия против XSS.
@@ -158,7 +160,7 @@ const CSP = [
 	`script-src 'self' 'unsafe-eval' ${METRIKA} ${INSIGHTS} ${ADS}${INLINE_SCRIPT_HASHES.map(hash => ` '${hash}'`).join('')}`,
 	`style-src 'self' 'unsafe-inline' https://yastatic.net https://*.adfox.ru`,
 	`img-src 'self' data: blob: ${AVATARS} ${KLIPY} ${METRIKA} ${ADS}`,
-	`connect-src 'self' blob: ${METRIKA} ${METRIKA_WS} ${METRIKA_COM} ${INSIGHTS_BEACON} ${ADS}`,
+	`connect-src 'self' blob: ${KLIPY_API} ${METRIKA} ${METRIKA_WS} ${METRIKA_COM} ${INSIGHTS_BEACON} ${ADS}`,
 	`frame-src ${METRIKA} ${ADS} ${ADS_FRAMES} ${TWITCH_PLAYER} ${YOUTUBE_PLAYER}`,
 	`media-src 'self' blob: data: ${ADS}`,
 	// Объявление приходит со своим шрифтом с yastatic.net. Отдельной строкой

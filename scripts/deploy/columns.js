@@ -72,6 +72,9 @@ const COLUMNS = [
 	// и сам обход стримов (src/twitch/store.js), кто бы ни пришёл первым
 	['pack_streams', 'marks', 'TEXT'],
 	['pack_streams', 'game', 'TEXT'],
+	// Ведущий — встроенный бот «Леонардо да Винчи» большую часть игры пака:
+	// 1 = бот, 0 = живой ведущий, NULL = не проверялось или ведущий скрыт (src/twitch/showman.js)
+	['pack_streams', 'host_bot', 'INTEGER'],
 	// Сколько просмотров у записи Twitch: приходит с GQL при обходе и сверке
 	// живости (src/twitch/twitch.js, src/twitch/store.js)
 	['twitch_vods', 'views', 'INTEGER'],

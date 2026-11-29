@@ -46,6 +46,7 @@ const SCHEMA = [
 		checked_at INTEGER NOT NULL,
 		marks TEXT,
 		game TEXT,
+		host_bot INTEGER,
 		PRIMARY KEY (vod_id, pack_key)
 	)`,
 	'CREATE INDEX IF NOT EXISTS ix_pack_streams_pack ON pack_streams (pack_key, alive, played_at)',
@@ -81,8 +82,8 @@ export async function ensureSchema() {
 	// их не донесёт. Выкладка дописывает их тоже (scripts/deploy/columns.js) —
 	// кто придёт первым
 	const [psRow] = await askRows("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'pack_streams'");
-	for (const column of ['marks', 'game']) {
-		if (psRow?.sql && !new RegExp(`\\b${column}\\b`).test(psRow.sql)) await askRows(`ALTER TABLE pack_streams ADD COLUMN ${column} TEXT`);
+	for (const [column, type] of [['marks', 'TEXT'], ['game', 'TEXT'], ['host_bot', 'INTEGER']]) {
+		if (psRow?.sql && !new RegExp(`\\b${column}\\b`).test(psRow.sql)) await askRows(`ALTER TABLE pack_streams ADD COLUMN ${column} ${type}`);
 	}
 	const [vodRow] = await askRows("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'twitch_vods'");
 	for (const column of ['views', 'signs']) {
@@ -185,10 +186,11 @@ export async function savePackStreams(video, packs) {
 		str(video.id), str(p.key), str(video.channel), str(video.channelName || video.channel),
 		num(video.createdAt + p.from * 1000), num(p.from), num(p.to), num(p.themes), '1', num(now),
 		str(p.marks || null),
+		p.hostBot === 1 || p.hostBot === 0 ? String(p.hostBot) : 'NULL',
 	].join(', ')})`);
 	let sql = `DELETE FROM pack_streams WHERE vod_id = ${str(video.id)};`;
 	if (rows.length) {
-		sql += ` INSERT INTO pack_streams (vod_id, pack_key, channel, channel_name, played_at, t_from, t_to, themes, alive, checked_at, marks)
+		sql += ` INSERT INTO pack_streams (vod_id, pack_key, channel, channel_name, played_at, t_from, t_to, themes, alive, checked_at, marks, host_bot)
 			VALUES ${rows.join(', ')}`;
 	}
 	await askRows(sql);
@@ -221,19 +223,21 @@ export async function linkGames(video, packs) {
 				? `played_at BETWEEN ${num(me.played_at - YT_WINDOW_MS)} AND ${num(me.played_at + YT_WINDOW_MS)}`
 				: `(played_at BETWEEN ${num(me.played_at - 12 * 3600e3)} AND ${num(me.played_at + 12 * 3600e3)}`
 					+ ` OR (vod_id LIKE 'yt:%' AND played_at BETWEEN ${num(me.played_at - YT_WINDOW_MS)} AND ${num(me.played_at + YT_WINDOW_MS)}))`;
-			const near = await askRows(`SELECT vod_id, channel, played_at, t_from, t_to, marks, game FROM pack_streams
+			const near = await askRows(`SELECT vod_id, channel, played_at, t_from, t_to, marks, game, host_bot FROM pack_streams
 				WHERE pack_key = ${str(p.key)} AND vod_id <> ${str(video.id)}
 					AND ${timeFilter}`);
 			const mates = near.filter(r => sameTable(me, r, common));
 			const ids = [`${video.id}:${p.key}`, ...mates.map(r => r.game || `${r.vod_id}:${p.key}`)];
 			const game = ids.sort()[0];
-			let sql = `UPDATE pack_streams SET game = ${mates.length ? str(game) : 'NULL'}
+			const anyBot = p.hostBot === 1 || mates.some(r => Number(r.host_bot) === 1);
+			const botSet = anyBot ? ', host_bot = 1' : '';
+			let sql = `UPDATE pack_streams SET game = ${mates.length ? str(game) : 'NULL'}${mates.length ? botSet : ''}
 				WHERE vod_id = ${str(video.id)} AND pack_key = ${str(p.key)}`;
 			if (mates.length) {
 				linked++;
 				const vods = mates.map(r => str(r.vod_id)).join(', ');
 				const games = [...new Set(mates.map(r => r.game).filter(Boolean))].map(str);
-				sql += `; UPDATE pack_streams SET game = ${str(game)} WHERE pack_key = ${str(p.key)}
+				sql += `; UPDATE pack_streams SET game = ${str(game)}${botSet} WHERE pack_key = ${str(p.key)}
 					AND (vod_id IN (${vods})${games.length ? ` OR game IN (${games.join(', ')})` : ''})`;
 				console.log(`  ${p.key}: один стол с ${mates.map(r => r.channel).join(', ')}`);
 			}

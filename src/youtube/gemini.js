@@ -44,6 +44,7 @@ const PROMPT = [
 	'2. themes: ВСЕ названия тем SIGame, которые читаются на экране в КАЖДОМ фрагменте (со всех строк табло слева, из заголовка «Тема, цена» сверху, из списка тем раунда). Переписывай название темы дословно, без цены и без добавления лишних слов вроде «Вопросы из...»; в поле clip укажи номер фрагмента (1, 2, ...), а в at — таймкод видео в формате MM:SS или HH:MM:SS.',
 	'3. pack_names: названия паков вопросов ТОЛЬКО с экрана начала игры / обложки / названия пакета (отдельные темы раунда сюда НЕ клади).',
 	'4. players: ники игроков и ведущего, видимые на панели игроков SIGame.',
+	'5. hosts: для КАЖДОГО фрагмента (clip: 1, 2, ...), где видна игра SIGame, определи ведущего на левой панели: "leonardo_bot" — если ведущий это встроенный бот «Леонардо да Винчи» / «Leonardo da Vinci» с классическим бежево-коричневым портретом старика с бородой (автопортрет Леонардо да Винчи); "human" — если на месте ведущего живой игрок с другим именем и/или другой аватаркой; "unknown" — если панель ведущего скрыта, обрезана или закрыта вебкой.',
 	'Если SIGame в фрагментах нет, верни is_sigame: false и пустые массивы. Не выдумывай темы, которых не видно на экране.',
 ].join('\n');
 
@@ -53,6 +54,17 @@ const RESPONSE_SCHEMA = {
 		is_sigame: { type: 'BOOLEAN' },
 		pack_names: { type: 'ARRAY', items: { type: 'STRING' } },
 		players: { type: 'ARRAY', items: { type: 'STRING' } },
+		hosts: {
+			type: 'ARRAY',
+			items: {
+				type: 'OBJECT',
+				properties: {
+					clip: { type: 'INTEGER' },
+					host: { type: 'STRING', enum: ['leonardo_bot', 'human', 'unknown'] },
+				},
+				required: ['clip', 'host'],
+			},
+		},
 		themes: {
 			type: 'ARRAY',
 			items: {
@@ -66,7 +78,7 @@ const RESPONSE_SCHEMA = {
 			},
 		},
 	},
-	required: ['is_sigame', 'pack_names', 'players', 'themes'],
+	required: ['is_sigame', 'pack_names', 'players', 'hosts', 'themes'],
 };
 
 export class VideoAccessError extends Error {
@@ -238,6 +250,14 @@ export function createYoutubeGemini({ apiKey = config.youtubeGeminiKey || config
 			is_sigame: Boolean(parsed.is_sigame),
 			pack_names: Array.isArray(parsed.pack_names) ? parsed.pack_names.map(s => String(s || '').trim()).filter(Boolean) : [],
 			players: Array.isArray(parsed.players) ? parsed.players.map(s => String(s || '').trim()).filter(Boolean) : [],
+			hosts: Array.isArray(parsed.hosts)
+				? parsed.hosts
+					.filter(h => h && ['leonardo_bot', 'human', 'unknown'].includes(String(h.host || '')))
+					.map(h => ({
+						clip: Number.isFinite(Number(h.clip)) && Number(h.clip) >= 1 ? Math.round(Number(h.clip)) : null,
+						host: String(h.host),
+					}))
+				: [],
 			themes: Array.isArray(parsed.themes)
 				? parsed.themes
 					.filter(t => t && typeof t.name === 'string' && t.name.trim())

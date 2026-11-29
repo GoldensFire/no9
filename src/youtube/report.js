@@ -59,7 +59,7 @@ export function markdown({ alive, bridge, discovery, results, index, took, stopp
 			if (r.status !== 'done') {
 				verdict = `${r.status}${r.error ? `: ${r.error}` : ''}`;
 			} else {
-				verdict = r.packs.map(p => `✅ ${playLink(v, p)} «${p.pack.name}» #${p.pack.id}, ${p.themes} тем${p.name ? `, название на ${hm(p.name.at)}` : ''}`).join('<br>');
+				verdict = r.packs.map(p => `✅ ${playLink(v, p)} «${p.pack.name}» #${p.pack.id}, ${p.themes} тем${p.hostBot === 1 ? ' [бот]' : ''}${p.name ? `, название на ${hm(p.name.at)}` : ''}`).join('<br>');
 				const near = (r.near || []).filter(n => n.themes >= 1).slice(0, 2).map(n => `«${n.pack.name}» #${n.pack.id} ×${n.themes}: ${n.names.slice(0, 3).join('; ')}`);
 				if (near.length) verdict += `${verdict ? '<br>' : ''}<sub>не дотянули: ${near.join(' · ')}</sub>`;
 				if (!verdict) verdict = r.signs > 0 ? 'SIGame, пака нет в базе' : '—';
@@ -81,7 +81,10 @@ export function markdown({ alive, bridge, discovery, results, index, took, stopp
 
 export function writeSummary(md) {
 	if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md + '\n');
-	console.log('\n' + md);
+	// В консоли убираем markdown-ссылки на видео ([label](https://...)) → label,
+	// чтобы длинные URL не засоряли вывод.
+	const consoleText = String(md).replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1');
+	console.log('\n' + consoleText);
 }
 
 export function details({ video, res, source }) {
@@ -113,6 +116,7 @@ export function details({ video, res, source }) {
 			to: p.to,
 			names: p.names,
 			marks: p.marks || '',
+			hostBot: p.hostBot ?? null,
 		})),
 		near: (res.near || []).map(n => ({ id: n.pack.id, name: n.pack.name, themes: n.themes, names: n.names })),
 	};

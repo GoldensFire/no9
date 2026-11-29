@@ -540,10 +540,10 @@ async function channelUploadsInnertube(channelId, { maxResults = 25, channelTitl
  * Возвращает ids и превью items (title, publishedAt, length, isLive) для предфильтрации.
  *
  * @param {string} channelId UC...
- * @param {{ maxResults?: number, channelTitle?: string, publishedAfter?: number }} [opts]
+ * @param {{ maxResults?: number, channelTitle?: string, publishedAfter?: number, useInnertube?: boolean }} [opts]
  * @returns {Promise<{ ids: string[], items: Array<object>, calls: number }>}
  */
-export async function channelUploads(channelId, { maxResults = 25, channelTitle = '', publishedAfter = 0 } = {}) {
+export async function channelUploads(channelId, { maxResults = 25, channelTitle = '', publishedAfter = 0, useInnertube = false } = {}) {
 	if (!/^UC[\w-]{20,}$/.test(String(channelId || ''))) return { ids: [], items: [], calls: 0 };
 
 	const ids = [];
@@ -551,7 +551,7 @@ export async function channelUploads(channelId, { maxResults = 25, channelTitle 
 	const seen = new Set();
 	let calls = 0;
 
-	if (config.youtubeApiKey && !dataQuotaHit) {
+	if (!useInnertube && config.youtubeApiKey && !dataQuotaHit) {
 		const playlistId = `UU${channelId.slice(2)}`;
 		let pageToken = null;
 		const maxPages = Math.max(1, Math.ceil(maxResults / 50));

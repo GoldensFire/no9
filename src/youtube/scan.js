@@ -3,6 +3,7 @@
 
 import { frameWords, themeWordsOf } from '../twitch/marks.js';
 import { analyzeFrame } from '../twitch/match.js';
+import { judgeHostBotGemini } from '../twitch/showman.js';
 import { collectHits, collectNames, judge } from '../twitch/verdict.js';
 import { BadSliceError, VideoAccessError } from './gemini.js';
 import { planDrillDown, planKey, planSlices } from './plan.js';
@@ -130,6 +131,7 @@ export async function scanYoutubeVideo(video, ctx) {
 	const scannedClips = [];
 	const frames = [];
 	const playerBatches = [];
+	const hostClips = [];
 	const seenThemeTexts = new Set();
 	let calls = 0;
 	let tokensIn = 0;
@@ -179,6 +181,14 @@ export async function scanYoutubeVideo(video, ctx) {
 			const words = frameWords(res.players.map(p => ({ text: p })));
 			const mid = batch[0]?.start ?? 0;
 			playerBatches.push({ t: mid, words });
+		}
+
+		for (const h of res.hosts || []) {
+			const clip = Number.isInteger(h.clip) && h.clip >= 1 && h.clip <= batch.length
+				? batch[h.clip - 1]
+				: batch[0];
+			if (!clip) continue;
+			hostClips.push({ t: Math.round((clip.start + clip.end) / 2), host: h.host });
 		}
 	};
 
@@ -292,6 +302,7 @@ export async function scanYoutubeVideo(video, ctx) {
 	const singlePack = verdict.packs.length === 1;
 	for (const p of verdict.packs) {
 		p.marks = youtubeMarksOf(playerBatches, p, themeWordsOf(ctx.index, p.key), singlePack);
+		p.hostBot = judgeHostBotGemini(hostClips, p, singlePack);
 	}
 
 	return {
