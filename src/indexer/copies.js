@@ -74,6 +74,191 @@ const TEMPLATE_NAMES = new Set([
 
 const isTemplateName = nameKey => TEMPLATE_NAMES.has(nameKey);
 
+/**
+ * Служебные слова названий паков, не отличающие один пак от другого:
+ * «Банановая солянка #9» и «америма_солянка 7» не должны считаться похожими
+ * только из-за общего слова «солянка».
+ */
+const GENERIC_PACK_WORDS = new Set([
+	'солянка', 'соляночка', 'соляночки', 'пак', 'пакет', 'паки', 'pack', 'packs',
+	'свояк', 'своя', 'игра', 'вопросы', 'sigame', 'part', 'pt', 'часть', 'выпуск',
+	'remaster', 'remastered', 'edition', 'lite', 'от', 'by', 'for', 'для', 'сборная',
+]);
+
+const CYR_TO_LAT = {
+	а: 'a', б: 'b', в: 'v', г: 'g', д: 'd', е: 'e', ж: 'zh', з: 'z', и: 'i', й: 'y',
+	к: 'k', л: 'l', м: 'm', н: 'n', о: 'o', п: 'p', р: 'r', с: 's', т: 't', у: 'u',
+	ф: 'f', х: 'h', ц: 'ts', ч: 'ch', ш: 'sh', щ: 'shch', ъ: '', ы: 'y', ь: '',
+	э: 'e', ю: 'yu', я: 'ya',
+};
+
+/** Порог сходства авторов и названий для кросс-источниковой склейки ВК ↔ Steam. */
+const VK_STEAM_AUTHOR_SIM_MIN = 0.55;
+const VK_STEAM_NAME_SIM_MIN = 0.65;
+
+const normLabel = text => String(text ?? '')
+	.toLowerCase()
+	.replace(/ё/g, 'е')
+	.replace(/[^\p{L}\p{N}]+/gu, ' ')
+	.trim();
+
+const translitLabel = text => normLabel(text).replace(/[а-я]/g, ch => CYR_TO_LAT[ch] ?? ch);
+
+function trigramDice(a, b) {
+	if (!a || !b) {
+		return 0;
+	}
+
+	if (a === b) {
+		return 1;
+	}
+
+	const grams = s => {
+		const out = new Set();
+
+		for (let i = 0; i <= s.length - 3; i++) {
+			out.add(s.slice(i, i + 3));
+		}
+
+		return out;
+	};
+
+	const ga = grams(a);
+	const gb = grams(b);
+
+	if (ga.size === 0 || gb.size === 0) {
+		return 0;
+	}
+
+	let common = 0;
+
+	for (const g of ga) {
+		if (gb.has(g)) {
+			common++;
+		}
+	}
+
+	return (2 * common) / (ga.size + gb.size);
+}
+
+function tokenJaccard(a, b) {
+	const ta = new Set(a.split(' ').filter(Boolean));
+	const tb = new Set(b.split(' ').filter(Boolean));
+
+	if (ta.size === 0 || tb.size === 0) {
+		return 0;
+	}
+
+	let common = 0;
+
+	for (const t of ta) {
+		if (tb.has(t)) {
+			common++;
+		}
+	}
+
+	return common / (ta.size + tb.size - common);
+}
+
+function labelSimilarity(a, b) {
+	const na = normLabel(a);
+	const nb = normLabel(b);
+
+	if (!na || !nb) {
+		return 0;
+	}
+
+	if (na === nb) {
+		return 1;
+	}
+
+	const ta = translitLabel(a);
+	const tb = translitLabel(b);
+
+	if (ta === tb) {
+		return 1;
+	}
+
+	return Math.max(
+		trigramDice(na, nb),
+		trigramDice(ta, tb),
+		tokenJaccard(na, nb),
+		tokenJaccard(ta, tb),
+	);
+}
+
+function authorSimilarity(a, b) {
+	const na = normLabel(a);
+	const nb = normLabel(b);
+
+	if (!na || !nb) {
+		return 0;
+	}
+
+	if (na === nb) {
+		return 1;
+	}
+
+	const split = text => String(text ?? '')
+		.split(/[,&/+]|(?:\s+(?:и|and|feat\.?|при уч\.?|x|х)\s+)/iu)
+		.map(normLabel)
+		.filter(part => part.length >= 2);
+
+	let best = labelSimilarity(na, nb);
+
+	for (const left of split(a)) {
+		for (const right of split(b)) {
+			if (left === right || translitLabel(left) === translitLabel(right)) {
+				return 1;
+			}
+
+			best = Math.max(best, labelSimilarity(left, right));
+		}
+	}
+
+	return best;
+}
+
+const distinctiveName = name => normLabel(name)
+	.split(' ')
+	.filter(word => word && !GENERIC_PACK_WORDS.has(word) && !/^\d+$/.test(word))
+	.join(' ');
+
+/**
+ * Допустимо ли объединять пару ВК ↔ Steam на уровне 3 (по отпечаткам вопросов).
+ *
+ * Защита от чужих перезаливов в Мастерскую Steam под другим именем и подписью
+ * (например, «Банановая солянка #9» от ban4n и «америма_солянка 7» от Sboss5):
+ * если и автор, и содержательная часть названия расходятся слишком сильно,
+ * паки не склеиваются в одну карточку — перезалив остаётся отдельной записью
+ * и ловится шагом plagiarism, а не вешается «Steam-зеркалом» на оригинал.
+ */
+function vkSteamCompatible(a, b) {
+	const vk = a.isSteam ? b : a;
+	const steam = a.isSteam ? a : b;
+
+	const authSim = Math.max(
+		authorSimilarity(vk.authorsRaw, steam.authorsRaw),
+		vk.vkAuthor ? authorSimilarity(vk.vkAuthor, steam.authorsRaw) : 0,
+	);
+
+	if (authSim >= VK_STEAM_AUTHOR_SIM_MIN) {
+		return true;
+	}
+
+	const vn = normLabel(vk.name);
+	const sn = normLabel(steam.name);
+
+	if (vn && vn === sn && !isTemplateName(vn)) {
+		return true;
+	}
+
+	const dv = distinctiveName(vk.name);
+	const ds = distinctiveName(steam.name);
+
+	return Boolean(dv && ds) && labelSimilarity(dv, ds) >= VK_STEAM_NAME_SIM_MIN;
+}
+
 function sizeSpread(a, b) {
 	const max = Math.max(a.size ?? 0, b.size ?? 0);
 
@@ -148,6 +333,12 @@ function sameBucketContent(a, b) {
 /** Уровень 3: сравнение по отпечаткам без опоры на название (переименование / шаблонное имя). */
 function samePrintsContent(a, b) {
 	if (a.printsVersion !== b.printsVersion || a.prints.size === 0 || b.prints.size === 0) {
+		return false;
+	}
+
+	// Кросс-источниковая пара ВК ↔ Steam не объединяется, если и название, и автор
+	// расходятся слишком сильно (чужой переименованный перезалив в Мастерскую)
+	if (a.isSteam !== b.isSteam && !vkSteamCompatible(a, b)) {
 		return false;
 	}
 
@@ -395,6 +586,8 @@ export function markCopies() {
 			copyOf: row.copy_of ?? null,
 			size: row.size ?? 0,
 			questions: row.question_count ?? 0,
+			name: row.name ?? '',
+			authorsRaw: row.authors_key ?? '',
 			nameKey: buildAuthorKey(row.name ?? ''),
 			authorsKey: buildAuthorKey(row.authors_key ?? ''),
 			ts: contentTs(row),
