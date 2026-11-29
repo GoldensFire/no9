@@ -272,6 +272,7 @@ CREATE TABLE IF NOT EXISTS comments (
 	pack_key TEXT NOT NULL,
 	user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
 	body TEXT NOT NULL,
+	media TEXT,
 	original TEXT,
 	parent_id INTEGER,
 	created_at INTEGER NOT NULL,

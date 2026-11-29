@@ -287,9 +287,10 @@
 
 	// Ключи входов сюда не пишутся: они кладутся отдельно, командой
 	// `npx wrangler secret put`, и в файлах проекта не появляются (см. cf:setup).
-	// Их четыре: DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, VK_CLIENT_ID (у ВК
-	// секрета нет вовсе, его заменяет PKCE — см. cf/src/auth/vk.js) и STEAM_API_KEY
-	// (для имени и аватара из Steam Web API — см. cf/src/auth/steam.js).
+	// Их пять: DISCORD_CLIENT_ID, DISCORD_CLIENT_SECRET, VK_CLIENT_ID (у ВК
+	// секрета нет вовсе, его заменяет PKCE — см. cf/src/auth/vk.js), STEAM_API_KEY
+	// (для имени и аватара из Steam Web API — см. cf/src/auth/steam.js)
+	// и KLIPY_API_KEY (GIF, стикеры и мемы KLIPY в комментариях — см. cf/src/library/klipy.js).
 	//
 	// PUBLIC_URL тоже не нужен: адрес возврата сайт считает от того адреса,
 	// по которому к нему пришли. Если понадобится прибить его гвоздями —

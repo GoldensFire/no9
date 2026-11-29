@@ -109,6 +109,12 @@ const YOUTUBE_PLAYER = 'https://www.youtube-nocookie.com https://www.youtube.com
 const AVATARS = 'https://cdn.discordapp.com https://*.userapi.com https://*.vk.com https://*.steamstatic.com';
 
 /**
+ * GIF, стикеры и мемы KLIPY в комментариях (см. cf/src/library/klipy.js
+ * и web/klipy-picker.js): картинки раздаёт CDN static.klipy.com.
+ */
+const KLIPY = 'https://static.klipy.com https://*.klipy.com';
+
+/**
  * Правило содержимого — вторая линия против XSS.
  *
  * Первая, escapeHtml, работает и работает хорошо; эта нужна ровно на тот случай,
@@ -151,7 +157,7 @@ const CSP = [
 	// но выбор тут между «реклама есть» и «реклама не работает».
 	`script-src 'self' 'unsafe-eval' ${METRIKA} ${INSIGHTS} ${ADS}${INLINE_SCRIPT_HASHES.map(hash => ` '${hash}'`).join('')}`,
 	`style-src 'self' 'unsafe-inline' https://yastatic.net https://*.adfox.ru`,
-	`img-src 'self' data: blob: ${AVATARS} ${METRIKA} ${ADS}`,
+	`img-src 'self' data: blob: ${AVATARS} ${KLIPY} ${METRIKA} ${ADS}`,
 	`connect-src 'self' blob: ${METRIKA} ${METRIKA_WS} ${METRIKA_COM} ${INSIGHTS_BEACON} ${ADS}`,
 	`frame-src ${METRIKA} ${ADS} ${ADS_FRAMES} ${TWITCH_PLAYER} ${YOUTUBE_PLAYER}`,
 	`media-src 'self' blob: data: ${ADS}`,

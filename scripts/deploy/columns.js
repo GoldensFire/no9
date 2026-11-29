@@ -58,6 +58,8 @@ const COLUMNS = [
 	// На чей комментарий это ответ. Разговор под паком был плоским, ветки
 	// в нём появились вместе с этой колонкой (см. cf/src/library/comments.js).
 	['comments', 'parent_id', 'INTEGER'],
+	// Вложение KLIPY в комментарии: GIF, стикер или мем (JSON, см. cf/src/library/klipy.js)
+	['comments', 'media', 'TEXT'],
 	// Звенеть ли о разговоре под своим паком и о своём паке на стриме
 	// (панель «Уведомления» в настройках профиля, cf/src/library/preferences.js)
 	['user_settings', 'notify_comments', 'INTEGER NOT NULL DEFAULT 1'],

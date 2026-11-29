@@ -329,6 +329,8 @@ export function writeDevVars() {
 		['VK_CALLBACK_SECRET', 'vk-callback-secret.txt'],
 		// Вход через Steam OpenID 2.0 + профиль через Steam Web API (см. cf/src/auth/steam.js)
 		['STEAM_API_KEY', 'steam-api-key.txt'],
+		// GIF, стикеры и мемы KLIPY в комментариях (см. cf/src/library/klipy.js)
+		['KLIPY_API_KEY', 'klipy-api-key.txt'],
 	]
 		.map(([name, file]) => [name, readSecret(name, file)])
 		.filter(([, value]) => value);
