@@ -67,10 +67,9 @@ export const INLINE_SCRIPT_HASHES = [
 ];
 
 /** Счётчики посещений: Яндекс.Метрика и Cloudflare Web Analytics. */
-const METRIKA = 'https://mc.yandex.ru';
-// Вебвизор Метрики держит ещё и постоянное соединение — и это отдельная строка
-// правила: схемы в нём сравниваются как есть, и «https://mc.yandex.ru» разрешает
-// только https, а wss остаётся закрытым (проверено местным Worker'ом).
+// https://mc.yandex.ru уже покрывается https://*.yandex.ru в ADS, а Вебвизор Метрики
+// держит ещё и постоянное соединение — схемы в CSP сравниваются как есть, и wss остаётся
+// отдельной строкой (проверено местным Worker'ом).
 const METRIKA_WS = 'wss://mc.yandex.ru';
 const METRIKA_COM = 'https://mc.yandex.com';
 const INSIGHTS = 'https://static.cloudflareinsights.com';
@@ -113,7 +112,7 @@ const AVATARS = 'https://cdn.discordapp.com https://*.userapi.com https://*.vk.c
  * и web/klipy-picker.js): API вызывается напрямую из браузера посетителя
  * (требование правил интеграции KLIPY), а картинки раздаёт CDN static*.klipy.com.
  */
-const KLIPY = 'https://static.klipy.com https://*.klipy.com';
+const KLIPY = 'https://*.klipy.com';
 const KLIPY_API = 'https://api.klipy.com';
 
 /**
@@ -157,11 +156,13 @@ const CSP = [
 	// объявления собирает себя на ходу, и без этого разрешения баннер
 	// не появляется вовсе. Плата настоящая, и молчать о ней нечестно —
 	// но выбор тут между «реклама есть» и «реклама не работает».
-	`script-src 'self' 'unsafe-eval' ${METRIKA} ${INSIGHTS} ${ADS}${INLINE_SCRIPT_HASHES.map(hash => ` '${hash}'`).join('')}`,
+	// https://mc.yandex.ru уже покрыт https://*.yandex.ru внутри ADS — не дублируем,
+	// чтобы строка Content-Security-Policy в _headers держалась ниже лимита Cloudflare (2000 знаков).
+	`script-src 'self' 'unsafe-eval' ${INSIGHTS} ${ADS}${INLINE_SCRIPT_HASHES.map(hash => ` '${hash}'`).join('')}`,
 	`style-src 'self' 'unsafe-inline' https://yastatic.net https://*.adfox.ru`,
-	`img-src 'self' data: blob: ${AVATARS} ${KLIPY} ${METRIKA} ${ADS}`,
-	`connect-src 'self' blob: ${KLIPY_API} ${METRIKA} ${METRIKA_WS} ${METRIKA_COM} ${INSIGHTS_BEACON} ${ADS}`,
-	`frame-src ${METRIKA} ${ADS} ${ADS_FRAMES} ${TWITCH_PLAYER} ${YOUTUBE_PLAYER}`,
+	`img-src 'self' data: blob: ${AVATARS} ${KLIPY} ${ADS}`,
+	`connect-src 'self' blob: ${KLIPY_API} ${METRIKA_WS} ${METRIKA_COM} ${INSIGHTS_BEACON} ${ADS}`,
+	`frame-src ${ADS} ${ADS_FRAMES} ${TWITCH_PLAYER} ${YOUTUBE_PLAYER}`,
 	`media-src 'self' blob: data: ${ADS}`,
 	// Объявление приходит со своим шрифтом с yastatic.net. Отдельной строкой
 	// потому, что своих шрифтов у сайта нет вовсе и до сих пор про них молчал
