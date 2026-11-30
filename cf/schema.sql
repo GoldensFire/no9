@@ -973,3 +973,42 @@ CREATE TABLE IF NOT EXISTS youtube_channels (
 	last_checked_at INTEGER,
 	added_at INTEGER NOT NULL
 );
+
+-- ————— модерация Мастерской Steam (плагиат и дубликаты) —————
+--
+-- Отметки разбора элементов Мастерской хозяином сайта (см. steam-moderation-plan.md).
+-- Живут только в D1 и не стираются заливкой паков (как hidden_packs):
+--   • banned_steam — забанен в Мастерской Steam; ежечасный steam-scan сверяет
+--     эти steam_id через GetPublishedFileDetails и окончательно хоронит их в sibase.db;
+--   • approved     — оправдан / свои вопросы; запоминает hcontent файла на момент
+--     проверки: если автор обновит пак новым файлом, пак вернётся на проверку;
+--   • snoozed      — отложен на потом.
+CREATE TABLE IF NOT EXISTS steam_mod_marks (
+	steam_id TEXT PRIMARY KEY,
+	package_id INTEGER,
+	status TEXT NOT NULL,
+	reason TEXT NOT NULL DEFAULT '',
+	hcontent TEXT,
+	marked_at INTEGER NOT NULL,
+	marked_by INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS ix_steam_mod_status ON steam_mod_marks (status, marked_at);
+
+-- Ручные связки «SteamID64 автора ↔ страница ВК / подпись автора», которые
+-- хозяин сайта задаёт на карточке или в /admin → Мастерская. Шаг plagiarism
+-- забирает их из D1 (см. scripts/deploy/steam-mod.js) и навсегда снимает
+-- ложный плагиат со всех паков этого автора.
+--
+-- target_kind: 'vk_url' (https://vk.com/id…) | 'canon_key' | 'author_key'.
+CREATE TABLE IF NOT EXISTS steam_author_links (
+	creator_id TEXT NOT NULL,
+	target_kind TEXT NOT NULL,
+	target_value TEXT NOT NULL,
+	note TEXT NOT NULL DEFAULT '',
+	linked_at INTEGER NOT NULL,
+	linked_by INTEGER,
+	PRIMARY KEY (creator_id, target_kind, target_value)
+);
+
+CREATE INDEX IF NOT EXISTS ix_steam_author_links_creator ON steam_author_links (creator_id);

@@ -536,7 +536,12 @@ function collectQuestions(body, mediaSizes) {
 			}
 
 			for (const question of splitByTag(theme.body, 'question')) {
-				questions.push({ round: roundIndex, theme: themeIndex, ...questionParts(question.body, mediaSizes) });
+				questions.push({
+					round: roundIndex,
+					theme: themeIndex,
+					price: question.attributes?.price ?? '',
+					...questionParts(question.body, mediaSizes),
+				});
 			}
 
 			themeIndex++;

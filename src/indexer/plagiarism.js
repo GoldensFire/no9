@@ -6,8 +6,10 @@
 
 import { config } from '../config.js';
 import { db, jsonOrDefault } from '../db.js';
+import { buildAuthorKey } from '../keys.js';
 import { reviewPlagiarism, PRINTS_VERSION } from '../plagiarism.js';
 import { pullPlagiarismImmunity } from '../../scripts/deploy/immunity.js';
+import { pullSteamAuthorLinks } from '../../scripts/deploy/steam-mod.js';
 import { say } from './progress.js';
 import { queueNote, targetSql } from './queue.js';
 
@@ -311,6 +313,34 @@ export async function checkPlagiarism() {
 		vkToSteam.set(vkUrl, set);
 	}
 
+	// Ручные связки «SteamID64 ↔ ВК/подпись», выставленные админом в D1 (steam_author_links)
+	const manualLinks = await pullSteamAuthorLinks();
+	const steamAuthorLinks = new Map();
+
+	for (const link of manualLinks) {
+		if (!link.creatorId || !link.targetValue) {
+			continue;
+		}
+
+		if (link.targetKind === 'vk_url') {
+			const set = vkToSteam.get(link.targetValue) ?? new Set();
+			set.add(link.creatorId);
+			vkToSteam.set(link.targetValue, set);
+		} else {
+			const key = link.targetKind === 'canon_key' ? link.targetValue : buildAuthorKey(link.targetValue);
+
+			if (key) {
+				const set = steamAuthorLinks.get(link.creatorId) ?? new Set();
+				set.add(key);
+				steamAuthorLinks.set(link.creatorId, set);
+			}
+		}
+	}
+
+	if (manualLinks.length > 0) {
+		say('plagiarism', `ручных связок авторов ВК ↔ Steam из D1: ${manualLinks.length}`);
+	}
+
 	const immunity = await pullPlagiarismImmunity();
 	const immuneIds = resolveImmunePackIds(immunity, vkToSteam);
 
@@ -336,7 +366,7 @@ export async function checkPlagiarism() {
 		WHERE p.status = 'ok' ORDER BY p.id
 	`).iterate();
 
-	const { verdicts, taken, stats } = reviewPlagiarism(rows, config, { vkToSteam, immuneIds });
+	const { verdicts, taken, stats } = reviewPlagiarism(rows, config, { vkToSteam, immuneIds, steamAuthorLinks });
 
 	// Кто числился вором вчера. Нужны затем, чтобы снять метку с того, кто её
 	// потерял: пак, у которого сменился разбор или у которого нашёлся ещё более

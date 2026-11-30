@@ -50,10 +50,10 @@ const dbPath = path.join(root, 'data', 'sibase.db');
 const outPath = path.join(root, 'cf', 'data');
 
 /**
- * Порядок важен: stats, pack_formats, pack_duration, pack_steam и pack_authors
+ * Порядок важен: stats, pack_formats, pack_duration, pack_steam, pack_steam_dupes и pack_authors
  * ссылаются на packages, поэтому создаются позже него, а удаляются раньше.
  */
-const TABLES = ['packages', 'stats', 'pack_formats', 'pack_duration', 'pack_steam', 'pack_authors'];
+const TABLES = ['packages', 'stats', 'pack_formats', 'pack_duration', 'pack_steam', 'pack_steam_dupes', 'pack_authors'];
 
 /**
  * Насколько длинным можно отпускать один запрос, байты. Считаем по объёму,
@@ -419,6 +419,7 @@ function main() {
 			pack_formats: new Set(db.prepare('SELECT package_id FROM pack_formats').all().map(row => row.package_id)),
 			pack_duration: new Set(db.prepare('SELECT package_id FROM pack_duration').all().map(row => row.package_id)),
 			pack_steam: new Set(db.prepare('SELECT package_id FROM pack_steam').all().map(row => row.package_id)),
+			pack_steam_dupes: new Set(db.prepare('SELECT package_id FROM pack_steam_dupes').all().map(row => row.package_id)),
 			pack_authors: new Set(db.prepare('SELECT DISTINCT package_id FROM pack_authors').all().map(row => row.package_id)),
 		};
 
@@ -445,6 +446,7 @@ function main() {
 		['pack_formats', 'package_id', null],
 		['pack_duration', 'package_id', null],
 		['pack_steam', 'package_id', 'steam_id'],
+		['pack_steam_dupes', 'package_id', null],
 	]) {
 		const skip = SKIP[table] ?? [];
 

@@ -24,6 +24,7 @@ import { db, buildAuthorKey } from '../db.js';
 import { contentTs, decodePrints } from '../plagiarism.js';
 import { say } from './progress.js';
 import { targetSql } from './queue.js';
+import { markSteamDupes } from './steam-dupes.js';
 
 // ————— пороги склейки —————
 
@@ -387,6 +388,12 @@ function readPublishedIds() {
 /** Проверяет, принадлежат ли все Steam-паки в группе одному автору. */
 function sameSteamAuthor(group) {
 	const creators = new Set(group.map(e => e.steamCreatorId).filter(Boolean));
+
+	// Разные аккаунты Steam — безусловно разные авторы, даже если вор не сменил
+	// тег <author> внутри .siq (см. steam-moderation-plan.md, раздел 4.1)
+	if (creators.size > 1) {
+		return false;
+	}
 
 	if (creators.size === 1 && group.every(e => e.steamCreatorId !== '')) {
 		return true;
@@ -835,4 +842,7 @@ export function markCopies() {
 		+ `${promotedCount ? `, повышено Steam→ВК ${promotedCount}` : ''}`
 		+ `${steamSync.linked || steamSync.updated ? `; Steam-зеркал ${steamSync.linked} (обновлено привязок ${steamSync.updated})` : ''}.`,
 	);
+
+	// После актуализации копий и target_package_id собираем группы Steam-дублей одного аккаунта
+	markSteamDupes();
 }

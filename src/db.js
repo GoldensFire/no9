@@ -225,6 +225,26 @@ CREATE INDEX IF NOT EXISTS ix_pack_steam_sha1
 CREATE INDEX IF NOT EXISTS ix_pack_steam_creator
 	ON pack_steam (creator_id) WHERE creator_id IS NOT NULL;
 
+/* Дубликаты в Мастерской Steam от одного аккаунта (creator_id):
+   как уже склеенные в status = 'copy' (exact), так и несклеенные почти-дубли
+   (near / near_renamed) с похожим составом вопросов (см. src/indexer/steam-dupes.js).
+   Хранится отдельной таблицей, не расширяя packages (предел 100 колонок в D1).
+   Уезжает наверх вместе с packages (см. TABLES в scripts/export-d1.js). */
+CREATE TABLE IF NOT EXISTS pack_steam_dupes (
+	package_id INTEGER PRIMARY KEY REFERENCES packages (id) ON DELETE CASCADE,
+	group_id INTEGER NOT NULL,
+	creator_id TEXT NOT NULL,
+	kind TEXT NOT NULL,
+	group_size INTEGER NOT NULL,
+	keep INTEGER NOT NULL DEFAULT 0,
+	overlap_q INTEGER,
+	overlap_share REAL,
+	name_sim REAL
+);
+
+CREATE INDEX IF NOT EXISTS ix_steam_dupes_group ON pack_steam_dupes (group_id);
+CREATE INDEX IF NOT EXISTS ix_steam_dupes_creator ON pack_steam_dupes (creator_id);
+
 CREATE TABLE IF NOT EXISTS pack_prints (
 	package_id INTEGER PRIMARY KEY REFERENCES packages (id) ON DELETE CASCADE,
 	prints BLOB NOT NULL,

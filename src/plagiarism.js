@@ -545,7 +545,21 @@ function samePerson(a, b) {
 		|| (a.canonKey !== '' && a.canonKey === b.canonKey)
 		|| setsIntersect(a.steamCreators, b.steamCreators)
 		|| setsIntersect(a.linkedSteam, b.steamCreators)
-		|| setsIntersect(b.linkedSteam, a.steamCreators);
+		|| setsIntersect(b.linkedSteam, a.steamCreators)
+		|| hasAnyKey(a.linkedAuthorKeys, b)
+		|| hasAnyKey(b.linkedAuthorKeys, a)
+		|| setsIntersect(a.linkedAuthorKeys, b.linkedAuthorKeys);
+}
+
+/** Совпадает ли хотя бы один ключ автора пака с вручную привязанными ключами Steam-аккаунта. */
+function hasAnyKey(linkedKeys, entry) {
+	if (!linkedKeys || linkedKeys.size === 0) {
+		return false;
+	}
+
+	return (entry.canonKey !== '' && linkedKeys.has(entry.canonKey))
+		|| (entry.authors !== '' && linkedKeys.has(entry.authors))
+		|| (entry.author !== '' && linkedKeys.has(entry.author));
 }
 
 /**
@@ -553,7 +567,7 @@ function samePerson(a, b) {
  * приговор, и ничего больше. Свёртка отпечатков здесь уже разложена и дальше
  * не держится.
  */
-function toEntry(row, vkToSteam = null, immuneIds = null) {
+function toEntry(row, vkToSteam = null, immuneIds = null, steamAuthorLinks = null) {
 	const { byPrint, themeSizes, weights } = decodePrints(row.prints, row.prints_version ?? 1);
 	const url = (row.vk_author_url ?? '').trim();
 	const steamCreators = new Set(
@@ -562,6 +576,25 @@ function toEntry(row, vkToSteam = null, immuneIds = null) {
 			.map(s => s.trim())
 			.filter(Boolean),
 	);
+	let linkedAuthorKeys = null;
+
+	if (steamAuthorLinks && steamCreators.size > 0) {
+		for (const creatorId of steamCreators) {
+			const keys = steamAuthorLinks.get(creatorId);
+
+			if (!keys) {
+				continue;
+			}
+
+			if (!linkedAuthorKeys) {
+				linkedAuthorKeys = new Set();
+			}
+
+			for (const key of keys) {
+				linkedAuthorKeys.add(key);
+			}
+		}
+	}
 
 	return {
 		id: row.id,
@@ -579,6 +612,7 @@ function toEntry(row, vkToSteam = null, immuneIds = null) {
 		canonKey: (row.canon_key ?? '').trim(),
 		steamCreators,
 		linkedSteam: url && vkToSteam ? (vkToSteam.get(url) ?? null) : null,
+		linkedAuthorKeys,
 		questions: byPrint,
 		themeSizes,
 		weights,
@@ -636,11 +670,11 @@ const round = value => Math.round(value * 1000) / 1000;
  *        это «ничего не нашлось». Рядом — обратная сторона тех же находок:
  *        у кого что взяли и кто взял (taken)
  */
-export function reviewPlagiarism(rows, limits, { vkToSteam = null, immuneIds = null } = {}) {
+export function reviewPlagiarism(rows, limits, { vkToSteam = null, immuneIds = null, steamAuthorLinks = null } = {}) {
 	const entries = [];
 
 	for (const row of rows) {
-		entries.push(toEntry(row, vkToSteam, immuneIds));
+		entries.push(toEntry(row, vkToSteam, immuneIds, steamAuthorLinks));
 	}
 
 	// Кто где встречается. Ключ — отпечаток вопроса, значение — паки, в которых
@@ -712,9 +746,14 @@ export function reviewPlagiarism(rows, limits, { vkToSteam = null, immuneIds = n
 		// Свои вопросы — всё, кроме общих мест
 		const own = [...entry.questions.keys()].filter(fp => !common.has(fp));
 
-		// Пак из десятка вопросов, списанный целиком, — это «сто процентов»,
-		// которым цена ноль: столько вопросов сходится и по случайности
-		if (own.length < limits.plagiarismMinQuestions) {
+		// Короткие паки (10..24 своих вопросов) не отсекаем совсем, а проверяем
+		// по жёсткому порогу (>= 10 совпавших и доля >= 60%), чтобы ловить
+		// украденные однораундовые паки без шума на 1–2 случайных совпадениях
+		const shortMin = limits.plagiarismShortMinQuestions ?? 10;
+		const shortShare = limits.plagiarismShortMinShare ?? 0.6;
+		const isShort = own.length < limits.plagiarismMinQuestions;
+
+		if (own.length < shortMin) {
 			continue;
 		}
 
@@ -779,6 +818,12 @@ export function reviewPlagiarism(rows, limits, { vkToSteam = null, immuneIds = n
 			continue;
 		}
 
+		const share = marks.length / own.length;
+
+		if (isShort && (marks.length < shortMin || share < shortShare)) {
+			continue;
+		}
+
 		// Сколько вопросов дал каждый донор. Складывается после отбора, а не
 		// в самом витке: у отложенных находок доноров нет вовсе
 		const byDonor = new Map();
@@ -787,7 +832,6 @@ export function reviewPlagiarism(rows, limits, { vkToSteam = null, immuneIds = n
 			byDonor.set(donor, (byDonor.get(donor) ?? 0) + 1);
 		}
 
-		const share = marks.length / own.length;
 		const ranked = [...byDonor.entries()].sort((a, b) => b[1] - a[1] || a[0].id - b[0].id);
 		const top = ranked[0][1] / marks.length;
 

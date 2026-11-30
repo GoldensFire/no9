@@ -368,12 +368,18 @@ function carryPacks(from, into) {
 		const moveSteamTarget = hasSteamTarget
 			? db.prepare('UPDATE main.pack_steam SET target_package_id = ? WHERE target_package_id = ?')
 			: null;
+		const hasSteamDupeGroup = hasTable('main', 'pack_steam_dupes')
+			&& columnsOf(db, 'main', 'pack_steam_dupes').includes('group_id');
+		const moveSteamDupeGroup = hasSteamDupeGroup
+			? db.prepare('UPDATE main.pack_steam_dupes SET group_id = ? WHERE group_id = ?')
+			: null;
 		const moveChildren = childTables.map(name => db.prepare(`UPDATE main."${name}" SET package_id = ? WHERE package_id = ?`));
 
 		const relocateLocal = (oldId, newId) => {
 			movePackId.run(newId, oldId);
 			moveCopyOf?.run(newId, oldId);
 			moveSteamTarget?.run(newId, oldId);
+			moveSteamDupeGroup?.run(newId, oldId);
 			for (const stmt of moveChildren) {
 				stmt.run(newId, oldId);
 			}
@@ -395,7 +401,7 @@ function carryPacks(from, into) {
 			};
 		};
 
-		const packChildren = ['stats', 'pack_authors', 'pack_duration', 'pack_formats', 'pack_steam']
+		const packChildren = ['stats', 'pack_authors', 'pack_duration', 'pack_formats', 'pack_steam', 'pack_steam_dupes']
 			.map(carryChild)
 			.filter(Boolean);
 
@@ -410,7 +416,7 @@ function carryPacks(from, into) {
 				return toId;
 			}
 
-			if (column === 'target_package_id') {
+			if (column === 'target_package_id' || column === 'group_id') {
 				if (row[column] === fromId) {
 					return toId;
 				}

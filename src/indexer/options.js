@@ -12,7 +12,7 @@ import { config } from '../config.js';
 import { buildAuthorKey } from '../db.js';
 import { useModel } from '../gemini/api.js';
 import { say } from './progress.js';
-import { tailReadUntil } from './tail.js';
+import { steamPubTailReadUntil, tailReadUntil } from './tail.js';
 
 const args = process.argv.slice(2);
 export const has = flag => args.includes(flag);
@@ -278,7 +278,10 @@ export const freshDays = value('fresh', 0);
  * в работе, — вот эта суточная отсечка.
  */
 const askedSince = freshDays > 0 ? Date.now() - freshDays * 86_400_000 : null;
-const readUntil = tail ? tailReadUntil() : null;
+const vkReadUntil = tail ? tailReadUntil() : null;
+const steamPubUntil = tail ? steamPubTailReadUntil() : null;
+const readUntilCandidates = [vkReadUntil, steamPubUntil].filter(v => v !== null);
+const readUntil = readUntilCandidates.length > 0 ? Math.min(...readUntilCandidates) : null;
 
 export const freshSince = askedSince === null
 	? null

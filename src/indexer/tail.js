@@ -34,6 +34,7 @@ import { getSetting, setSetting } from '../db.js';
 
 const TAIL_KEY = 'vk_tail_at';
 const STEAM_TAIL_KEY = 'steam_tail_at';
+const STEAM_PUB_TAIL_KEY = 'steam_pub_tail_at';
 
 /**
  * Насколько раньше своего конца отметка ставится назад.
@@ -48,6 +49,13 @@ const STEAM_TAIL_KEY = 'steam_tail_at';
  * в секунды), и на расхождение часов ВК с нашими.
  */
 const OVERLAP_MS = 900_000;
+
+/**
+ * Перекрытие для Мастерской Steam (2 часа): у Valve публикация может с задержкой
+ * появляться в поисковой выдаче QueryFiles из-за кэша или автоматической проверки.
+ * За два часа в SIGame выходит от силы несколько паков — всё помещается на одну страницу.
+ */
+const STEAM_OVERLAP_MS = 7_200_000;
 
 /**
  * Миг, до которого прошлый обход тему дочитал. null — отметки нет вовсе:
@@ -70,14 +78,26 @@ export function noteTailRead(at) {
 	setSetting(TAIL_KEY, String(Math.max(0, at - OVERLAP_MS)));
 }
 
-/** Миг, до которого прошлый обход Мастерской Steam дочитал обновления. */
+/** Миг, до которого прошлый обход Мастерской Steam дочитал ленту обновлений (RankedByLastUpdatedDate). */
 export function steamTailReadUntil() {
 	const stored = Number(getSetting(STEAM_TAIL_KEY));
 
 	return Number.isFinite(stored) && stored > 0 ? stored : null;
 }
 
-/** Запомнить, что обновления Мастерской Steam прочитаны до этого мига. */
+/** Запомнить, что лента обновлений Мастерской Steam прочитана до этого мига. */
 export function noteSteamTailRead(at) {
-	setSetting(STEAM_TAIL_KEY, String(Math.max(0, at - OVERLAP_MS)));
+	setSetting(STEAM_TAIL_KEY, String(Math.max(0, at - STEAM_OVERLAP_MS)));
+}
+
+/** Миг, до которого прошлый обход Мастерской Steam дочитал ленту новых публикаций (RankedByPublicationDate). */
+export function steamPubTailReadUntil() {
+	const stored = Number(getSetting(STEAM_PUB_TAIL_KEY));
+
+	return Number.isFinite(stored) && stored > 0 ? stored : null;
+}
+
+/** Запомнить, что лента публикаций Мастерской Steam прочитана до этого мига. */
+export function noteSteamPubTailRead(at) {
+	setSetting(STEAM_PUB_TAIL_KEY, String(Math.max(0, at - STEAM_OVERLAP_MS)));
 }

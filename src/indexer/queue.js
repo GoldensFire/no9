@@ -54,7 +54,7 @@ export function targetSql(alias = 'p', { keepUnparsed = false } = {}) {
 
 	const fresh = stale === ''
 		? ''
-		: ` AND (${keepUnparsed ? `${alias}.status = 'new' OR ` : ''}${stale})`;
+		: ` AND (${keepUnparsed ? `${alias}.status = 'new' OR ${alias}.recheck = 1 OR ` : ''}${stale})`;
 
 	if (onlyPacks.length > 0) {
 		parts.push(`${alias}.id IN (${onlyPacks.map(() => '?').join(',')})`);
