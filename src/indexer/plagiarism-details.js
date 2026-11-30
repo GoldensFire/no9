@@ -2,9 +2,11 @@
 // всех помеченных паков (Уровень 1) и сжатые AVIF-превью картинок и стоп-кадров видео
 // (Уровень 3) и заливает их в приватный Cloudflare R2 (firepacks-plagiarism).
 //
-// Главная оптимизация: доноров скачивать не нужно — названия их раундов и тем
-// уже лежат в packages.rounds, а привязка каждого вопроса к донору приходит из
-// reviewPlagiarism({ withQuestions: true }).
+// Названия раундов и тем доноров уже лежат в packages.rounds, а привязка каждого
+// вопроса к донору приходит из reviewPlagiarism({ withQuestions: true }). Сами же
+// вопросы донора (текст, ответ, файлы) есть только в его архиве: он открывается
+// один раз на весь проход, и из него берутся только совпавшие вопросы
+// (см. src/indexer/plagiarism-donors.js).
 //
 // Все медиа дедуплицируются по <crc32>_<bytes>.avif через plag_media_sync:
 // один и тот же файл в десяти паках скачивается, сжимается и заливается ровно раз.
@@ -19,6 +21,7 @@ import { parseContentXml } from '../siq.js';
 import { force, jobs, limit, noPreviews, outOfTime, plagScope, targeted } from './options.js';
 import { withPackArchive } from './pipeline.js';
 import { computePlagiarismReview, consumeLastDetailedReview } from './plagiarism.js';
+import { collectDonorNeeds, createDonorQuestionLoader, loadDonorQuestionsFor } from './plagiarism-donors.js';
 import { say, track } from './progress.js';
 import { targetSql } from './queue.js';
 
@@ -253,6 +256,39 @@ export async function syncPlagiarismDetails() {
 		return work;
 	}
 
+	/** Превью всех картинок и видео из набора вопросов, пока их архив открыт. */
+	async function ensureQuestionPreviews(archive, questions) {
+		const uniqueFiles = new Map();
+
+		for (const q of questions) {
+			for (const f of [...(q.files ?? []), ...(q.answerExtra?.files ?? [])]) {
+				if (previewKindFor(f)) {
+					const key = mediaPreviewKey(f);
+
+					if (!uniqueFiles.has(key)) {
+						uniqueFiles.set(key, f);
+					}
+				}
+			}
+		}
+
+		for (const file of uniqueFiles.values()) {
+			if (outOfTime()) {
+				break;
+			}
+
+			await ensureMediaPreview(archive, file);
+		}
+	}
+
+	// Вопросы доноров: архив каждого открывается один раз на весь проход, и пока
+	// он открыт, делаются превью тех файлов донора, которых у вора нет (у одного
+	// и того же файла превью общее — ключ по CRC и весу)
+	const loadDonor = createDonorQuestionLoader(
+		collectDonorNeeds(effectiveQueue.map(item => item.verdict)),
+		{ onArchive: wantPreviews ? ensureQuestionPreviews : null },
+	);
+
 	let next = 0;
 	let fatalError = null;
 
@@ -264,6 +300,8 @@ export async function syncPlagiarismDetails() {
 			const { row, verdict, hash } = item;
 
 			try {
+				const donorQuestions = await loadDonorQuestionsFor(verdict, loadDonor);
+
 				await withPackArchive(row, async archive => {
 					const contentEntry = archive.find('content.xml');
 
@@ -281,33 +319,12 @@ export async function syncPlagiarismDetails() {
 					// из украденных вопросов этого пака, пока архив открыт
 					if (wantPreviews) {
 						const stolenFps = new Set((verdict.matches ?? []).map(m => m.fp));
-						const uniqueFiles = new Map();
-
-						for (const q of parsed.questions ?? []) {
+						const stolen = (parsed.questions ?? []).filter(q => {
 							const fp = questionFingerprint(q);
+							return fp !== null && fp !== MUTE && stolenFps.has(fp);
+						});
 
-							if (fp === null || fp === MUTE || !stolenFps.has(fp)) {
-								continue;
-							}
-
-							for (const f of [...(q.files ?? []), ...(q.answerExtra?.files ?? [])]) {
-								if (previewKindFor(f)) {
-									const key = mediaPreviewKey(f);
-
-									if (!uniqueFiles.has(key)) {
-										uniqueFiles.set(key, f);
-									}
-								}
-							}
-						}
-
-						for (const file of uniqueFiles.values()) {
-							if (outOfTime()) {
-								break;
-							}
-
-							await ensureMediaPreview(archive, file);
-						}
+						await ensureQuestionPreviews(archive, stolen);
 					}
 
 					const previewResolver = file => {
@@ -322,6 +339,7 @@ export async function syncPlagiarismDetails() {
 					const payload = buildPlagiarismDetailPayload(row, verdict, parsed, {
 						previewResolver,
 						donorCache,
+						donorQuestions,
 					});
 
 					const gz = zlib.gzipSync(Buffer.from(JSON.stringify(payload), 'utf8'), { level: 9 });

@@ -1,4 +1,4 @@
-// Сборка компактного JSON-разбора плагиата (схема v1) — общая для шага
+// Сборка компактного JSON-разбора плагиата (схема v2) — общая для шага
 // выгрузки в R2 (src/indexer/plagiarism-details.js) и локального сервера
 // (src/server/plagiarism-diff.js).
 
@@ -8,10 +8,13 @@ import { splitAuthors } from './keys.js';
 import { MUTE, questionFingerprint } from './plagiarism.js';
 import { packSlug } from './slug.js';
 
-export const DETAIL_SCHEMA_VERSION = 1;
+// v2: у каждого вопроса появился dq — тот же вопрос у донора целиком.
+// Смена номера сама ставит в очередь перевыгрузки все разборы в R2
+// (см. needsJson в src/indexer/plagiarism-details.js)
+export const DETAIL_SCHEMA_VERSION = 2;
 
 const loadDonorRow = db.prepare(`
-	SELECT p.id, p.name, p.file_name, p.rounds, p.authors_key, p.vk_author,
+	SELECT p.id, p.name, p.file_name, p.rounds, p.authors, p.authors_key, p.vk_author,
 		p.vk_ts, p.file_ts, p.vk_topic, p.vk_comment, p.status,
 		(SELECT ps.steam_id FROM pack_steam ps
 			WHERE ps.target_package_id = p.id AND ps.state = 'ok'
@@ -93,7 +96,7 @@ export function loadDonorInfo(donorId, count, cache = null) {
 	const parsedRounds = jsonOrDefault(row.rounds, []);
 	const { rounds, themes } = extractRoundThemeNames(parsedRounds);
 	const name = row.name || row.file_name || `Пак #${row.id}`;
-	const authors = splitAuthors(row.authors_key);
+	const authors = splitAuthors(jsonOrDefault(row.authors, []));
 
 	if (authors.length === 0 && row.vk_author) {
 		authors.push(row.vk_author);
@@ -143,16 +146,84 @@ export function compactFile(file, previewResolver = null) {
 	return out;
 }
 
+/** Ответная часть вопроса (answerExtra) в компактном виде или null, если она пуста. */
+function compactAnswerExtra(extra, previewResolver) {
+	if (!extra) {
+		return null;
+	}
+
+	const files = (extra.files ?? []).map(f => compactFile(f, previewResolver));
+
+	if (!extra.text && files.length === 0) {
+		return null;
+	}
+
+	return { text: extra.text || '', files };
+}
+
 /**
- * Собрать компактный JSON-объект разбора плагиата (схема v1) для одного пака-вора.
+ * Содержимое вопроса — текст, ответ, файлы с весом и CRC, варианты, ответная
+ * часть. Одно и то же и для вопроса вора, и для вопроса донора (поле dq).
+ */
+export function compactQuestion(q, previewResolver = null) {
+	const out = {
+		price: q.price ?? '',
+		text: q.text ?? '',
+		answer: q.answer ?? '',
+		files: (q.files ?? []).map(f => compactFile(f, previewResolver)),
+		mediaBytes: q.mediaBytes ?? 0,
+	};
+
+	if (q.special) {
+		out.special = q.special;
+	}
+
+	if (q.options && q.options.length > 0) {
+		out.options = q.options;
+	}
+
+	const answerExtra = compactAnswerExtra(q.answerExtra, previewResolver);
+
+	if (answerExtra) {
+		out.answerExtra = answerExtra;
+	}
+
+	return out;
+}
+
+/** Совпадает ли вес медиафайлов (та же логика, что sameWeight в src/plagiarism.js). */
+const sameWeight = (a, b) => a === 0 || b === 0 || a === b;
+
+/**
+ * Какой из вопросов донора с тем же отпечатком показать рядом: сначала тот,
+ * что стоит на месте из приговора, потом тот, у которого совпал вес файлов.
+ */
+function pickDonorQuestion(candidates, place, mediaBytes) {
+	if (!candidates || candidates.length === 0) {
+		return null;
+	}
+
+	return candidates.find(c => c.round === place.round && c.theme === place.theme)
+		?? candidates.find(c => sameWeight(mediaBytes ?? 0, c.mediaBytes ?? 0))
+		?? candidates[0];
+}
+
+/**
+ * Собрать компактный JSON-объект разбора плагиата для одного пака-вора.
+ *
+ * Схема v2 = v1 + поле dq у вопроса: тот же вопрос у донора целиком (текст,
+ * ответ, файлы). Его нет, если архив донора не открылся, — тогда у донора
+ * остаётся только место (dr/dt), как в v1.
  *
  * @param {object} packRow строка packages (id, name, file_name)
  * @param {object} verdict приговор из reviewPlagiarism({ withQuestions: true })
  * @param {object} parsed вывод parseContentXml(..., { entries, detailed: true })
- * @param {{ previewResolver?: (file: object) => string|null, donorCache?: Map }} [opts]
+ * @param {{ previewResolver?: (file: object) => string|null, donorCache?: Map,
+ *   donorQuestions?: Map<number, Map<bigint, object[]>> }} [opts]
+ *   donorQuestions — вопросы доноров по отпечаткам (см. src/indexer/plagiarism-donors.js)
  */
 export function buildPlagiarismDetailPayload(packRow, verdict, parsed, {
-	previewResolver = null, donorCache = null,
+	previewResolver = null, donorCache = null, donorQuestions = null,
 } = {}) {
 	const { rounds, themes } = extractRoundThemeNames(parsed.rounds);
 
@@ -193,43 +264,24 @@ export function buildPlagiarismDetailPayload(packRow, verdict, parsed, {
 		const donorPlace = match.donorPlaces?.[0] ?? { round: 0, theme: 0 };
 		donorCounts.set(match.donorId, (donorCounts.get(match.donorId) ?? 0) + 1);
 
-		const files = (q.files ?? []).map(f => compactFile(f, previewResolver));
-		let answerExtra = null;
-
-		if (q.answerExtra) {
-			const extraFiles = (q.answerExtra.files ?? []).map(f => compactFile(f, previewResolver));
-
-			if (q.answerExtra.text || extraFiles.length > 0) {
-				answerExtra = {
-					text: q.answerExtra.text || '',
-					files: extraFiles,
-				};
-			}
-		}
+		const { price, ...content } = compactQuestion(q, previewResolver);
 
 		const item = {
 			r: q.round,
 			t: q.theme,
-			price: q.price ?? '',
+			price,
 			donor: match.donorId,
 			dr: donorPlace.round,
 			dt: donorPlace.theme,
-			text: q.text ?? '',
-			answer: q.answer ?? '',
-			files,
-			mediaBytes: q.mediaBytes ?? 0,
+			...content,
 		};
 
-		if (q.special) {
-			item.special = q.special;
-		}
+		const donorQ = pickDonorQuestion(donorQuestions?.get(match.donorId)?.get(fp), donorPlace, q.mediaBytes);
 
-		if (q.options && q.options.length > 0) {
-			item.options = q.options;
-		}
-
-		if (answerExtra) {
-			item.answerExtra = answerExtra;
+		if (donorQ) {
+			item.dr = donorQ.round;
+			item.dt = donorQ.theme;
+			item.dq = compactQuestion(donorQ, previewResolver);
 		}
 
 		const repeat = fpCounts.get(fp) ?? 1;
