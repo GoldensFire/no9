@@ -8,7 +8,7 @@
 
 import { db } from '../db.js';
 import { DeadLinkError, openRemoteZip, StaleLinkError } from '../zip.js';
-import { hasVkApi, refreshDocumentUrl } from '../vkapi.js';
+import { hasVkApi, refreshCommentDocumentUrl, refreshDocumentUrl } from '../vkapi.js';
 import { isSteamTransientError, openSteamPack, SteamGoneError } from '../steam/session.js';
 import { limit, outOfTime } from './options.js';
 import { track } from './progress.js';
@@ -16,6 +16,7 @@ import { isRunning, STEPS } from './steps.js';
 import { markPackSteamState, updateFailed, updateUrl } from './store.js';
 
 const readSteamManifest = db.prepare('SELECT steam_id, hcontent, state FROM pack_steam WHERE package_id = ?');
+const readVkPost = db.prepare('SELECT vk_topic, vk_comment FROM packages WHERE id = ?');
 
 /** Является ли строка паком из Мастерской Steam (source_key = 'steam:<id>'). */
 export const isSteamPack = row => Boolean(row?.source_key?.startsWith('steam:'));
@@ -170,13 +171,31 @@ export async function withFreshUrl(row, action) {
 			throw error;
 		}
 
-		const fresh = await refreshDocumentUrl(row.source_key).catch(() => null);
+		let vkTopic = row.vk_topic;
+		let vkComment = row.vk_comment;
+
+		if ((!vkTopic || !vkComment) && row.id) {
+			const post = readVkPost.get(row.id);
+			vkTopic = vkTopic || post?.vk_topic;
+			vkComment = vkComment || post?.vk_comment;
+		}
+
+		let fresh = null;
+
+		if (vkTopic && vkComment) {
+			fresh = await refreshCommentDocumentUrl(vkTopic, vkComment, row.source_key).catch(() => null);
+		}
+
+		if (!fresh) {
+			fresh = await refreshDocumentUrl(row.source_key).catch(() => null);
+		}
 
 		if (!fresh || fresh === row.url) {
 			throw error;
 		}
 
 		updateUrl.run(fresh, row.id);
+		row.url = fresh;
 		return action(fresh);
 	}
 }

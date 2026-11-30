@@ -249,7 +249,12 @@ export async function linkGames(video, packs) {
 	return linked;
 }
 
-/** Свежей записью звенеть незачем, если ей больше недели: пак играли давно. */
+/**
+ * Свежей записью Twitch звенеть незачем, если ей больше недели: пак играли давно.
+ * На YouTube этот порог не действует: ролики там живут годами и часто доходят
+ * до сканера позже (через бэклог или обход канала), а повторные звонки по уже
+ * известной записи и так отсекает список fresh из savePackStreams.
+ */
 const NOTIFY_MAX_AGE = 7 * 864e5;
 
 /**
@@ -269,8 +274,9 @@ const NOTIFY_MAX_AGE = 7 * 864e5;
  * @param {string[]} keys паки, впервые найденные на этой записи
  */
 export async function notifyStreamOwners(video, keys) {
-	if (!keys.length || (video.createdAt && Date.now() - video.createdAt > NOTIFY_MAX_AGE)) return 0;
-	const kind = isYoutubeVod(video?.id) ? 'youtube' : 'stream';
+	const youtube = isYoutubeVod(video?.id);
+	if (!keys.length || (!youtube && video.createdAt && Date.now() - video.createdAt > NOTIFY_MAX_AGE)) return 0;
+	const kind = youtube ? 'youtube' : 'stream';
 	const now = Date.now();
 	let sent = 0;
 	for (const key of keys) {

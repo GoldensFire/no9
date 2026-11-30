@@ -302,7 +302,241 @@ function answerOptions(questionBody) {
 	return questionBody.slice(from);
 }
 
-const FILE_NAME = /\.(jpe?g|png|gif|webp|bmp|mp3|wav|ogg|m4a|opus|mp4|webm|mov|avi|mkv)$/i;
+const FILE_NAME = /\.(jpe?g|png|gif|webp|bmp|avif|mp3|wav|ogg|m4a|opus|aac|flac|mp4|webm|mov|avi|mkv)$/i;
+const IMG_EXT = /\.(jpe?g|png|gif|webp|bmp|avif)$/i;
+const AUDIO_EXT = /\.(mp3|wav|ogg|m4a|opus|aac|flac)$/i;
+const VIDEO_EXT = /\.(mp4|webm|mov|avi|mkv)$/i;
+const HTML_EXT = /\.html?$/i;
+
+function decodeSafeName(value) {
+	try {
+		return decodeURIComponent(value);
+	} catch {
+		return value;
+	}
+}
+
+/**
+ * Индекс записей ZIP-оглавления по имени файла (для подробного разбора вопросов):
+ * хранит поиск как по «папка/имя», так и по голому имени в нижнем регистре.
+ */
+function buildEntryIndex(entries) {
+	if (!Array.isArray(entries) || entries.length === 0) {
+		return null;
+	}
+
+	const byPath = new Map();
+	const byBase = new Map();
+
+	for (const entry of entries) {
+		const decoded = decodeSafeName(entry.name);
+		const lowerPath = decoded.toLowerCase();
+		const lowerRaw = entry.name.toLowerCase();
+		const base = decoded.split('/').pop().toLowerCase();
+
+		if (!byPath.has(lowerPath)) {
+			byPath.set(lowerPath, entry);
+		}
+
+		if (!byPath.has(lowerRaw)) {
+			byPath.set(lowerRaw, entry);
+		}
+
+		if (base && !byBase.has(base)) {
+			byBase.set(base, entry);
+		}
+	}
+
+	return { byPath, byBase };
+}
+
+const KIND_FOLDERS = {
+	image: 'images/',
+	audio: 'audio/',
+	video: 'video/',
+	html: 'html/',
+};
+
+function guessFileKind(tagType, entryName, fileName) {
+	const mapped = CONTENT_TYPES[tagType] ?? '';
+
+	if (mapped === 'image' || mapped === 'audio' || mapped === 'video' || mapped === 'html') {
+		return mapped;
+	}
+
+	const folder = (entryName || '').toLowerCase();
+
+	if (folder.startsWith('images/')) return 'image';
+	if (folder.startsWith('audio/')) return 'audio';
+	if (folder.startsWith('video/')) return 'video';
+	if (folder.startsWith('html/')) return 'html';
+
+	if (IMG_EXT.test(fileName)) return 'image';
+	if (AUDIO_EXT.test(fileName)) return 'audio';
+	if (VIDEO_EXT.test(fileName)) return 'video';
+	if (HTML_EXT.test(fileName)) return 'html';
+
+	return 'file';
+}
+
+function findZipEntry(entryIndex, name, hintedKind) {
+	if (!entryIndex) {
+		return null;
+	}
+
+	const clean = name.replace(/^@/, '').trim();
+	const lower = clean.toLowerCase();
+	const base = clean.split('/').pop().toLowerCase();
+	const folder = KIND_FOLDERS[hintedKind];
+
+	return (folder && entryIndex.byPath.get(`${folder}${base}`))
+		?? entryIndex.byPath.get(lower)
+		?? entryIndex.byBase.get(base)
+		?? null;
+}
+
+/**
+ * Разбор всех <item> и <atom> куска XML с сохранением типа, текстов и пофайловых
+ * метаданных (вес, CRC32, путь в ZIP, внешняя ссылка).
+ */
+function parseContentItems(xmlChunk, entryIndex) {
+	const texts = [];
+	const files = [];
+	const pattern = /<(item|atom)(\s[^>]*)?>([\s\S]*?)<\/\1>/g;
+	let match;
+
+	while ((match = pattern.exec(xmlChunk)) !== null) {
+		const attrs = parseAttributes(match[2] ?? '');
+		const rawType = (attrs.type ?? '').trim().toLowerCase();
+
+		if (rawType === 'marker') {
+			continue;
+		}
+
+		const value = decodeXml(match[3]).replace(/<[^>]*>/g, '').trim();
+
+		if (!value) {
+			continue;
+		}
+
+		if (/^https?:\/\//i.test(value)) {
+			files.push({
+				name: value,
+				rawPath: null,
+				kind: 'link',
+				bytes: 0,
+				crc: '',
+				offsite: true,
+			});
+			continue;
+		}
+
+		const isRef = value.startsWith('@')
+			|| attrs.isRef === 'True'
+			|| attrs.isRef === 'true'
+			|| FILE_NAME.test(value)
+			|| rawType === 'image' || rawType === 'audio' || rawType === 'voice' || rawType === 'video';
+
+		if (isRef) {
+			const name = value.replace(/^@/, '').trim();
+			const hinted = CONTENT_TYPES[rawType] ?? '';
+			const entry = findZipEntry(entryIndex, name, hinted);
+			const kind = entry
+				? guessFileKind(rawType, entry.name, name)
+				: (entryIndex ? 'missing' : guessFileKind(rawType, '', name));
+
+			files.push({
+				name,
+				rawPath: entry ? entry.name : null,
+				kind,
+				bytes: entry ? (entry.size || entry.compressedSize) : 0,
+				crc: entry ? ((entry.crc ?? 0) >>> 0).toString(16).padStart(8, '0') : '',
+				offsite: false,
+			});
+		} else {
+			texts.push(value);
+		}
+	}
+
+	return { text: texts.join(' '), files };
+}
+
+/** Варианты выбора А/Б/В/Г: [{ label, text }]. */
+function parseAnswerOptionsList(questionBody) {
+	const group = answerOptions(questionBody);
+
+	if (!group) {
+		return null;
+	}
+
+	const result = [];
+	const pattern = /<param\b([^>]*)>([\s\S]*?)<\/param>/g;
+	let match;
+
+	while ((match = pattern.exec(group)) !== null) {
+		const attrs = parseAttributes(match[1]);
+		const label = (attrs.name ?? '').trim();
+		const items = collectTexts(match[2], 'item');
+		const text = items.length > 0
+			? items.join(' ')
+			: decodeXml(match[2]).replace(/<[^>]*>/g, '').trim();
+
+		if (label || text) {
+			result.push({ label, text });
+		}
+	}
+
+	return result.length > 0 ? result : null;
+}
+
+/** Вид спецвопроса и тема «кота в мешке» (если есть). */
+function parseQuestionSpecial(question) {
+	const inner = /<type\b([^>]*)\/?>/.exec(question.body);
+	const raw = ((question.attributes?.type ?? '').trim()
+		|| (inner ? (parseAttributes(inner[1]).name ?? '').trim() : ''));
+
+	if (!raw || raw === 'simple') {
+		return null;
+	}
+
+	const kind = SPECIAL_TYPES[raw] ?? 'other';
+	const themeMatch = /<param\b[^>]*\bname=(?:"theme"|'theme')[^>]*>([\s\S]*?)<\/param>/.exec(question.body);
+	const theme = themeMatch ? decodeXml(themeMatch[1]).replace(/<[^>]*>/g, '').trim() : '';
+
+	return theme ? { kind, theme } : { kind };
+}
+
+const ANSWER_PARAM = /<param\b[^>]*\bname=(?:"answer"|'answer')[^>]*>([\s\S]*?)<\/param>/g;
+
+/** Сложная ответная часть: текст и медиафайлы после marker (v4) или в <param name="answer"> (v5). */
+function parseAnswerExtra(questionBody, entryIndex) {
+	const blocks = [...questionBody.matchAll(ANSWER_PARAM)].map(m => m[1]);
+	let chunk = blocks.join(' ');
+
+	if (!chunk) {
+		const scenario = SCENARIO_BLOCK.exec(questionBody);
+
+		if (scenario) {
+			const parts = scenario[1].split(ANSWER_MARKER);
+
+			if (parts.length > 1) {
+				chunk = parts.slice(1).join(' ');
+			}
+		}
+	}
+
+	if (!chunk) {
+		return null;
+	}
+
+	const parsed = parseContentItems(chunk, entryIndex);
+
+	if (!parsed.text && parsed.files.length === 0) {
+		return null;
+	}
+
+	return parsed;
+}
 
 /**
  * Имя вложенного файла бывает говорящим («Naruto - Blue Bird.mp3»), а бывает мусором
@@ -519,7 +753,7 @@ function questionParts(questionBody, mediaSizes) {
  * не показывает (см. roundsForApi в src/keys.js). Считается плагиат по вопросам,
  * а показывается по темам — и связывает одно с другим как раз это место.
  */
-function collectQuestions(body, mediaSizes) {
+function collectQuestions(body, mediaSizes, entryIndex = null, detailed = false) {
 	const questions = [];
 
 	splitByTag(body, 'round').forEach((round, roundIndex) => {
@@ -536,12 +770,23 @@ function collectQuestions(body, mediaSizes) {
 			}
 
 			for (const question of splitByTag(theme.body, 'question')) {
-				questions.push({
+				const base = {
 					round: roundIndex,
 					theme: themeIndex,
 					price: question.attributes?.price ?? '',
 					...questionParts(question.body, mediaSizes),
-				});
+				};
+
+				if (detailed) {
+					const asked = questionSide(question.body);
+					const parsed = parseContentItems(asked, entryIndex);
+					base.files = parsed.files;
+					base.options = parseAnswerOptionsList(question.body);
+					base.special = parseQuestionSpecial(question);
+					base.answerExtra = parseAnswerExtra(question.body, entryIndex);
+				}
+
+				questions.push(base);
 			}
 
 			themeIndex++;
@@ -618,7 +863,7 @@ function parseRounds(body) {
  *        и ответ, а сам файл разный. Без него разбор считает как раньше —
  *        вес у всех вопросов выходит нулевым, то есть неизвестным.
  */
-export function parseContentXml(buffer, mediaSizes = null) {
+export function parseContentXml(buffer, mediaSizes = null, options = null) {
 	// SIQ пишется в UTF-8, но с BOM
 	let xml = buffer.toString('utf8');
 
@@ -641,6 +886,8 @@ export function parseContentXml(buffer, mediaSizes = null) {
 	const questionCount = (body.match(/<question[\s>]/g) ?? []).length;
 	const specials = countSpecials(body);
 	const difficulty = parseInt(attributes.difficulty ?? '', 10);
+	const detailed = Boolean(options?.detailed);
+	const entryIndex = detailed ? buildEntryIndex(options?.entries) : null;
 
 	return {
 		name: (attributes.name ?? '').trim(),
@@ -668,6 +915,6 @@ export function parseContentXml(buffer, mediaSizes = null) {
 		// Содержимое вопросов — единственное, что отсюда не попадает в саму базу:
 		// из него считается восьмибайтный отпечаток на вопрос, и хранится он
 		// (см. encodePrints в src/plagiarism.js и таблицу pack_prints в src/db.js)
-		questions: collectQuestions(body, mediaSizes),
+		questions: collectQuestions(body, mediaSizes, entryIndex, detailed),
 	};
 }

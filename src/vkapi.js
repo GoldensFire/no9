@@ -613,3 +613,56 @@ export async function refreshDocumentUrls(sourceKeys) {
 export async function refreshDocumentUrl(sourceKey) {
 	return (await refreshDocumentUrls([sourceKey])).get(sourceKey) ?? null;
 }
+
+/**
+ * Свежая подписанная ссылка на документ прямо из комментария обсуждения:
+ * один запрос board.getComments(start_comment_id, count=1) по обычному
+ * сервисному VK_TOKEN. Работает и для чужих документов, в отличие от docs.getById.
+ */
+export async function refreshCommentDocumentUrl(vkTopic, vkComment, sourceKey) {
+	if (!vkTopic || !vkComment || !hasVkApi()) {
+		return null;
+	}
+
+	const commentId = Math.trunc(Number(vkComment));
+
+	if (!Number.isFinite(commentId) || commentId <= 0) {
+		return null;
+	}
+
+	let ids;
+
+	try {
+		ids = parseTopicUrl(vkTopic);
+	} catch {
+		return null;
+	}
+
+	const response = await callVk('board.getComments', {
+		group_id: ids.groupId,
+		topic_id: ids.topicId,
+		start_comment_id: commentId,
+		count: 1,
+	}, 1, 3);
+
+	const item = (response?.items ?? []).find(c => c.id === commentId) ?? response?.items?.[0];
+
+	if (!item) {
+		return null;
+	}
+
+	for (const attachment of item.attachments ?? []) {
+		if (attachment.type !== 'doc' || !attachment.doc?.url) {
+			continue;
+		}
+
+		const doc = attachment.doc;
+		const key = `doc${doc.owner_id}_${doc.id}`;
+
+		if (!sourceKey || key === sourceKey) {
+			return doc.url;
+		}
+	}
+
+	return null;
+}

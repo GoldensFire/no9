@@ -218,7 +218,7 @@ const FRESH_STEPS = [
 	'vk',
 	...(hasSteam ? ['steam'] : []),
 	'parse', 'statsnew', 'topics', 'summary', 'logos', 'specials', 'prints',
-	'durations', 'formats', 'hyx', 'authors', 'copies', 'plagiarism', 'recalc',
+	'durations', 'formats', 'hyx', 'authors', 'copies', 'plagiarism', 'plagdetails', 'recalc',
 ].join(',');
 
 /**
@@ -291,7 +291,7 @@ const TAIL = '--tail';
  * у них конечная, а стояли они в одном лишь забеге за свежим.
  */
 const REST_STEPS = 'parse,stats,topics,summary,logos,specials,prints,durations,formats,hyx,'
-	+ 'authors,copies,plagiarism,recalc';
+	+ 'authors,copies,plagiarism,plagdetails,recalc';
 
 fs.mkdirSync(logsPath, { recursive: true });
 

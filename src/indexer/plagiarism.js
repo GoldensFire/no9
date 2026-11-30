@@ -8,10 +8,11 @@ import { config } from '../config.js';
 import { db, jsonOrDefault } from '../db.js';
 import { buildAuthorKey } from '../keys.js';
 import { reviewPlagiarism, PRINTS_VERSION } from '../plagiarism.js';
-import { pullPlagiarismImmunity } from '../../scripts/deploy/immunity.js';
-import { pullSteamAuthorLinks } from '../../scripts/deploy/steam-mod.js';
+import { pullPlagiarismImmunity, readPlagiarismImmunity } from '../../scripts/deploy/immunity.js';
+import { pullSteamAuthorLinks, readSteamAuthorLinks } from '../../scripts/deploy/steam-mod.js';
 import { say } from './progress.js';
 import { queueNote, targetSql } from './queue.js';
+import { isChosen } from './steps.js';
 
 const updatePlagiarism = db.prepare(`
 	UPDATE packages SET plagiarism_kind = ?, plagiarism_share = ?, plagiarism_questions = ?,
@@ -242,6 +243,111 @@ function resolveImmunePackIds(immunity, vkToSteam) {
 	return ids;
 }
 
+/** Последний детальный расчёт в текущем запуске (переиспользуется шагом plagdetails). */
+let lastDetailedReview = null;
+
+export function consumeLastDetailedReview() {
+	const value = lastDetailedReview;
+	lastDetailedReview = null;
+	return value;
+}
+
+/**
+ * Посчитать вердикты плагиата по всей живой базе (с учётом связок ВК ↔ Steam
+ * и иммунитета). Общая точка для checkPlagiarism, plagiarism-details и локального diff.
+ */
+export async function computePlagiarismReview({
+	withQuestions = false, pullRemote = true, quiet = false,
+} = {}) {
+	// Связка ВК-страница ↔ SteamID64 по совпавшим пакам-дублям (раздел 6.2):
+	// берём только creator_id, привязанные ровно к ОДНОЙ странице ВК, чтобы чужой
+	// перезаливщик десятков разных авторов не стал «одним человеком» со всеми ними
+	const bridgeRows = db.prepare(`
+		SELECT DISTINCT TRIM(p.vk_author_url) AS vk_url, TRIM(ps.creator_id) AS creator_id
+		FROM pack_steam ps
+		JOIN packages p ON p.id = ps.target_package_id
+		WHERE ps.state = 'ok' AND p.status = 'ok'
+			AND p.vk_author_url IS NOT NULL AND TRIM(p.vk_author_url) <> ''
+			AND ps.creator_id IS NOT NULL AND TRIM(ps.creator_id) <> ''
+	`).all();
+
+	const creatorToVk = new Map();
+
+	for (const row of bridgeRows) {
+		const set = creatorToVk.get(row.creator_id) ?? new Set();
+		set.add(row.vk_url);
+		creatorToVk.set(row.creator_id, set);
+	}
+
+	const vkToSteam = new Map();
+
+	for (const [creatorId, vkUrls] of creatorToVk) {
+		if (vkUrls.size !== 1) {
+			continue;
+		}
+
+		const [vkUrl] = vkUrls;
+		const set = vkToSteam.get(vkUrl) ?? new Set();
+		set.add(creatorId);
+		vkToSteam.set(vkUrl, set);
+	}
+
+	// Ручные связки «SteamID64 ↔ ВК/подпись», выставленные админом в D1 (steam_author_links)
+	const manualLinks = pullRemote ? await pullSteamAuthorLinks() : readSteamAuthorLinks();
+	const steamAuthorLinks = new Map();
+
+	for (const link of manualLinks) {
+		if (!link.creatorId || !link.targetValue) {
+			continue;
+		}
+
+		if (link.targetKind === 'vk_url') {
+			const set = vkToSteam.get(link.targetValue) ?? new Set();
+			set.add(link.creatorId);
+			vkToSteam.set(link.targetValue, set);
+		} else {
+			const key = link.targetKind === 'canon_key' ? link.targetValue : buildAuthorKey(link.targetValue);
+
+			if (key) {
+				const set = steamAuthorLinks.get(link.creatorId) ?? new Set();
+				set.add(key);
+				steamAuthorLinks.set(link.creatorId, set);
+			}
+		}
+	}
+
+	if (!quiet && manualLinks.length > 0) {
+		say('plagiarism', `ручных связок авторов ВК ↔ Steam из D1: ${manualLinks.length}`);
+	}
+
+	const immunity = pullRemote ? await pullPlagiarismImmunity() : readPlagiarismImmunity();
+	const immuneIds = resolveImmunePackIds(immunity, vkToSteam);
+
+	if (!quiet && immuneIds.size > 0) {
+		say('plagiarism', `иммунитет от плагиата включён: истинно оригинальных паков ${immuneIds.size}`);
+	}
+
+	// Отпечатки подшиваются слева: пак, у которого их ещё нет, из счёта
+	// не выпадает — он просто приходит с пустой свёрткой и остаётся ни при чём.
+	// Заодно подтягиваются дата самого раннего живого Steam-дубля (для contentTs),
+	// SteamID64 создателей и канонический ключ единственного автора (для samePerson)
+	const rows = db.prepare(`
+		SELECT p.id, p.name, p.vk_ts, p.file_ts, p.vk_author, p.vk_author_url, p.authors_key,
+			q.prints, COALESCE(q.version, 1) AS prints_version,
+			(SELECT MIN(ps.created_at) FROM pack_steam ps
+				WHERE ps.target_package_id = p.id AND ps.state = 'ok' AND ps.created_at > 0) AS steam_created_at,
+			(SELECT GROUP_CONCAT(DISTINCT ps.creator_id) FROM pack_steam ps
+				WHERE ps.target_package_id = p.id AND ps.state = 'ok'
+					AND ps.creator_id IS NOT NULL AND ps.creator_id <> '') AS steam_creators,
+			(SELECT CASE WHEN COUNT(*) = 1 THEN MIN(pa.canon_key) END FROM pack_authors pa
+				WHERE pa.package_id = p.id) AS canon_key
+		FROM packages p LEFT JOIN pack_prints q ON q.package_id = p.id
+		WHERE p.status = 'ok' ORDER BY p.id
+	`).iterate();
+
+	return reviewPlagiarism(rows, config, { vkToSteam, immuneIds, steamAuthorLinks, withQuestions });
+}
+
 export async function checkPlagiarism() {
 	const target = targetSql();
 
@@ -280,93 +386,13 @@ export async function checkPlagiarism() {
 	say('plagiarism', `приговор устарел у ${stale} паков${queueNote(false)}; `
 		+ 'пересматриваю базу целиком — иначе найденный сегодня старый пак так и останется первоисточником');
 
-	// Связка ВК-страница ↔ SteamID64 по совпавшим пакам-дублям (раздел 6.2):
-	// берём только creator_id, привязанные ровно к ОДНОЙ странице ВК, чтобы чужой
-	// перезаливщик десятков разных авторов не стал «одним человеком» со всеми ними
-	const bridgeRows = db.prepare(`
-		SELECT DISTINCT TRIM(p.vk_author_url) AS vk_url, TRIM(ps.creator_id) AS creator_id
-		FROM pack_steam ps
-		JOIN packages p ON p.id = ps.target_package_id
-		WHERE ps.state = 'ok' AND p.status = 'ok'
-			AND p.vk_author_url IS NOT NULL AND TRIM(p.vk_author_url) <> ''
-			AND ps.creator_id IS NOT NULL AND TRIM(ps.creator_id) <> ''
-	`).all();
+	const keepDetailed = isChosen('plagdetails');
+	const review = await computePlagiarismReview({ withQuestions: keepDetailed, pullRemote: true, quiet: false });
+	const { verdicts, taken, stats } = review;
 
-	const creatorToVk = new Map();
-
-	for (const row of bridgeRows) {
-		const set = creatorToVk.get(row.creator_id) ?? new Set();
-		set.add(row.vk_url);
-		creatorToVk.set(row.creator_id, set);
+	if (keepDetailed) {
+		lastDetailedReview = review;
 	}
-
-	const vkToSteam = new Map();
-
-	for (const [creatorId, vkUrls] of creatorToVk) {
-		if (vkUrls.size !== 1) {
-			continue;
-		}
-
-		const [vkUrl] = vkUrls;
-		const set = vkToSteam.get(vkUrl) ?? new Set();
-		set.add(creatorId);
-		vkToSteam.set(vkUrl, set);
-	}
-
-	// Ручные связки «SteamID64 ↔ ВК/подпись», выставленные админом в D1 (steam_author_links)
-	const manualLinks = await pullSteamAuthorLinks();
-	const steamAuthorLinks = new Map();
-
-	for (const link of manualLinks) {
-		if (!link.creatorId || !link.targetValue) {
-			continue;
-		}
-
-		if (link.targetKind === 'vk_url') {
-			const set = vkToSteam.get(link.targetValue) ?? new Set();
-			set.add(link.creatorId);
-			vkToSteam.set(link.targetValue, set);
-		} else {
-			const key = link.targetKind === 'canon_key' ? link.targetValue : buildAuthorKey(link.targetValue);
-
-			if (key) {
-				const set = steamAuthorLinks.get(link.creatorId) ?? new Set();
-				set.add(key);
-				steamAuthorLinks.set(link.creatorId, set);
-			}
-		}
-	}
-
-	if (manualLinks.length > 0) {
-		say('plagiarism', `ручных связок авторов ВК ↔ Steam из D1: ${manualLinks.length}`);
-	}
-
-	const immunity = await pullPlagiarismImmunity();
-	const immuneIds = resolveImmunePackIds(immunity, vkToSteam);
-
-	if (immuneIds.size > 0) {
-		say('plagiarism', `иммунитет от плагиата включён: истинно оригинальных паков ${immuneIds.size}`);
-	}
-
-	// Отпечатки подшиваются слева: пак, у которого их ещё нет, из счёта
-	// не выпадает — он просто приходит с пустой свёрткой и остаётся ни при чём.
-	// Заодно подтягиваются дата самого раннего живого Steam-дубля (для contentTs),
-	// SteamID64 создателей и канонический ключ единственного автора (для samePerson)
-	const rows = db.prepare(`
-		SELECT p.id, p.name, p.vk_ts, p.file_ts, p.vk_author, p.vk_author_url, p.authors_key,
-			q.prints, COALESCE(q.version, 1) AS prints_version,
-			(SELECT MIN(ps.created_at) FROM pack_steam ps
-				WHERE ps.target_package_id = p.id AND ps.state = 'ok' AND ps.created_at > 0) AS steam_created_at,
-			(SELECT GROUP_CONCAT(DISTINCT ps.creator_id) FROM pack_steam ps
-				WHERE ps.target_package_id = p.id AND ps.state = 'ok'
-					AND ps.creator_id IS NOT NULL AND ps.creator_id <> '') AS steam_creators,
-			(SELECT CASE WHEN COUNT(*) = 1 THEN MIN(pa.canon_key) END FROM pack_authors pa
-				WHERE pa.package_id = p.id) AS canon_key
-		FROM packages p LEFT JOIN pack_prints q ON q.package_id = p.id
-		WHERE p.status = 'ok' ORDER BY p.id
-	`).iterate();
-
-	const { verdicts, taken, stats } = reviewPlagiarism(rows, config, { vkToSteam, immuneIds, steamAuthorLinks });
 
 	// Кто числился вором вчера. Нужны затем, чтобы снять метку с того, кто её
 	// потерял: пак, у которого сменился разбор или у которого нашёлся ещё более

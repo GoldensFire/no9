@@ -54,7 +54,7 @@ on:
   workflow_dispatch:
     inputs:
       steps:
-        description: 'Шаги через запятую (vk, steam, parse, stats, topics, summary, logos, specials, recalc). Пусто — обычный ночной набор.'
+        description: 'Шаги через запятую (vk, steam, parse, stats, topics, summary, logos, specials, plagdetails, recalc). Пусто — обычный ночной набор.'
         required: false
         default: ''
       deploy:

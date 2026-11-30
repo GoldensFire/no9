@@ -352,6 +352,26 @@ CREATE TABLE IF NOT EXISTS question_origin (
 	source_id INTEGER NOT NULL,
 	PRIMARY KEY (package_id, ord)
 );
+
+/* Состояние выгрузки подробных разборов плагиата в приватный R2
+   (см. src/indexer/plagiarism-details.js). Наверх в D1 не едет. */
+CREATE TABLE IF NOT EXISTS plag_detail_sync (
+	package_id INTEGER PRIMARY KEY REFERENCES packages (id) ON DELETE CASCADE,
+	verdict_hash TEXT NOT NULL,
+	schema_version INTEGER NOT NULL DEFAULT 1,
+	previews_done INTEGER NOT NULL DEFAULT 0,
+	uploaded_at INTEGER NOT NULL
+);
+
+/* Глобальный реестр сжатых AVIF-превью в R2 с дедупликацией по <crc32>_<bytes>.avif.
+   Один и тот же медиафайл в десятке паков скачивается и жмётся ровно один раз. */
+CREATE TABLE IF NOT EXISTS plag_media_sync (
+	media_key TEXT PRIMARY KEY,
+	kind TEXT NOT NULL,
+	bytes INTEGER NOT NULL DEFAULT 0,
+	status TEXT NOT NULL,
+	uploaded_at INTEGER NOT NULL
+);
 `);
 
 /**

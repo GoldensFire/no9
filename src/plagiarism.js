@@ -670,7 +670,9 @@ const round = value => Math.round(value * 1000) / 1000;
  *        это «ничего не нашлось». Рядом — обратная сторона тех же находок:
  *        у кого что взяли и кто взял (taken)
  */
-export function reviewPlagiarism(rows, limits, { vkToSteam = null, immuneIds = null, steamAuthorLinks = null } = {}) {
+export function reviewPlagiarism(rows, limits, {
+	vkToSteam = null, immuneIds = null, steamAuthorLinks = null, withQuestions = false,
+} = {}) {
 	const entries = [];
 
 	for (const row of rows) {
@@ -981,7 +983,7 @@ export function reviewPlagiarism(rows, limits, { vkToSteam = null, immuneIds = n
 			continue;
 		}
 
-		verdicts.set(entry.id, {
+		const verdict = {
 			// Четыре ступени, а не «да/нет».
 			//
 			//   pack     — копия: чужого почти всё, и почти всё от одного донора;
@@ -1018,7 +1020,26 @@ export function reviewPlagiarism(rows, limits, { vkToSteam = null, immuneIds = n
 				share: round(n / marks.length),
 			})),
 			places,
-		});
+		};
+
+		if (withQuestions) {
+			verdict.allSources = ranked.map(([donor, n]) => ({
+				id: donor.id,
+				name: donor.name,
+				n,
+				share: round(n / marks.length),
+			}));
+			verdict.matches = marks.map(({ fp, donor }) => ({
+				fp,
+				donorId: donor.id,
+				donorName: donor.name,
+				weight: entry.weights.get(fp) ?? 0,
+				places: entry.questions.get(fp) ?? [],
+				donorPlaces: donor.questions.get(fp) ?? [],
+			}));
+		}
+
+		verdicts.set(entry.id, verdict);
 
 		stats.flagged++;
 
@@ -1071,5 +1092,7 @@ export function reviewPlagiarism(rows, limits, { vkToSteam = null, immuneIds = n
 		stolen.set(id, { places });
 	}
 
-	return { verdicts, taken: stolen, stats };
+	return withQuestions
+		? { verdicts, taken: stolen, stats, common }
+		: { verdicts, taken: stolen, stats };
 }

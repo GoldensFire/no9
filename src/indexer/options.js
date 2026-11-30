@@ -121,6 +121,10 @@ export const steamIds = text('steam-ids')
 	.split(/[^0-9]+/)
 	.filter(Boolean);
 
+/** Ключи шага --plagiarism-details (выгрузка разборов и AVIF-превью в R2). */
+export const noPreviews = has('--no-previews');
+export const plagScope = text('plag-scope') || 'all';
+
 /**
  * Сколько паков разбирать одновременно.
  *

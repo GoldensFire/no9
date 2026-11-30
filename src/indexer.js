@@ -117,6 +117,7 @@ import { mergeAuthors } from './indexer/authors.js';
 import { normalizeVkAccounts } from './indexer/accounts.js';
 import { markCopies } from './indexer/copies.js';
 import { checkPlagiarism } from './indexer/plagiarism.js';
+import { syncPlagiarismDetails } from './indexer/plagiarism-details.js';
 import { recalcAll } from './indexer/recalc.js';
 
 function printSummary() {
@@ -273,6 +274,7 @@ const RUNNERS = {
 	authors: mergeAuthors,
 	copies: markCopies,
 	plagiarism: checkPlagiarism,
+	plagdetails: syncPlagiarismDetails,
 	recalc: recalcAll,
 };
 
