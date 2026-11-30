@@ -733,10 +733,73 @@ function questionParts(questionBody, mediaSizes) {
 		}
 	}
 
+	// Варианты выбора (<param name="answerOptions" type="group">) — часть того,
+	// что спрашивают за столом. Без них два совершенно разных вопроса «Что лишнее?»
+	// с ответом «C» и разными четырьмя картинками (или текстами) в вариантах A/B/C/D
+	// складывались в один и тот же отпечаток и давали ложный плагиат.
+	// Текст вариантов лежит отдельно от text (в optionsText), чтобы разбор плагиата
+	// не дублировал их рядом со списком q.options.
+	const optionsBody = answerOptions(questionBody);
+	const optionTexts = [];
+
+	if (optionsBody) {
+		const paramPattern = /<param\b([^>]*)>([\s\S]*?)<\/param>/g;
+		let match;
+
+		while ((match = paramPattern.exec(optionsBody)) !== null) {
+			const attrs = parseAttributes(match[1]);
+			const label = (attrs.name ?? '').trim();
+			const inner = match[2];
+			const itemPattern = /<(item|atom)(\s[^>]*)?>([\s\S]*?)<\/\1>/g;
+			let itemMatch;
+			let foundItem = false;
+
+			while ((itemMatch = itemPattern.exec(inner)) !== null) {
+				foundItem = true;
+				const itemAttrs = parseAttributes(itemMatch[2] ?? '');
+				const rawType = (itemAttrs.type ?? '').trim().toLowerCase();
+				const piece = decodeXml(itemMatch[3]).replace(/<[^>]*>/g, '').trim();
+
+				if (!piece) {
+					continue;
+				}
+
+				const isRef = piece.startsWith('@')
+					|| itemAttrs.isRef === 'True'
+					|| itemAttrs.isRef === 'true'
+					|| FILE_NAME.test(piece)
+					|| rawType === 'image' || rawType === 'audio' || rawType === 'voice' || rawType === 'video';
+
+				if (isRef) {
+					const name = piece.replace(/^@/, '');
+					media.push(name);
+					mediaBytes += mediaSizes?.get(name.split('/').pop().toLowerCase()) ?? 0;
+				} else {
+					optionTexts.push(label ? `${label} ${piece}` : piece);
+				}
+			}
+
+			if (!foundItem) {
+				const plain = decodeXml(inner).replace(/<[^>]*>/g, '').trim();
+
+				if (plain) {
+					if (plain.startsWith('@') || FILE_NAME.test(plain)) {
+						const name = plain.replace(/^@/, '');
+						media.push(name);
+						mediaBytes += mediaSizes?.get(name.split('/').pop().toLowerCase()) ?? 0;
+					} else {
+						optionTexts.push(label ? `${label} ${plain}` : plain);
+					}
+				}
+			}
+		}
+	}
+
 	const right = RIGHT_BLOCK.exec(questionBody);
 
 	return {
 		text: text.join(' '),
+		optionsText: optionTexts.join(' '),
 		media: media.join(' '),
 		answer: right ? collectTexts(right[1], 'answer').join(' ') : '',
 		// Сумма, а не список: вопросу с двумя файлами всё равно нужно одно число,

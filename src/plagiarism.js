@@ -127,16 +127,18 @@ export const MUTE = 0n;
  * за столом не было вовсе, а немой был, и в размер темы он входит наравне
  * с остальными.
  */
-export function questionFingerprint({ text, media, answer }) {
+export function questionFingerprint({ text, media, answer, optionsText }) {
 	const bare = skeleton(text);
+	const opts = skeleton(optionsText);
+	const prompt = opts ? `${bare} ${opts}`.trim() : bare;
 	const answered = skeleton(answer);
-	const body = `${bare}\0${skeleton(media)}\0${answered}`;
+	const body = `${prompt}\0${skeleton(media)}\0${answered}`;
 
 	if (body === '\0\0') {
 		return null;
 	}
 
-	if (bare === '' && answered === '') {
+	if (prompt === '' && answered === '') {
 		return MUTE;
 	}
 
@@ -216,8 +218,13 @@ export const RECORD_V1 = 12;
  * Если правило всё-таки поменяли, а номер поднять забыли, — есть ключ
  * `--reprints`: он переснимает всех подряд, не спрашивая номера
  * (см. src/indexer/options.js).
+ * Пятый вид — в отпечаток вопроса входят варианты ответа (answerOptions):
+ * и текстовые варианты, и приложенные к вариантам картинки/файлы с их весом
+ * (см. questionParts в src/siq.js). Для вопросов без answerOptions отпечаток
+ * совпадает с четвёртым видом бит в бит, так что постепенный досчёт не слепит
+ * сравнение по остальной библиотеке.
  */
-export const PRINTS_VERSION = 4;
+export const PRINTS_VERSION = 5;
 
 /** Сколько байт в записи свёртки такого вида. Третий и четвёртый записаны как второй. */
 export const recordSize = version => (version >= 2 ? RECORD : RECORD_V1);
