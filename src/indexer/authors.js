@@ -338,34 +338,23 @@ export async function mergeAuthors() {
 	//
 	// Все подписи, чьи одиночные паки выложены с одного аккаунта Мастерской Steam
 	// (steamCreators.size === 1) и не принадлежат ни одной странице ВК в одиночных
-	// паках (accounts.size === 0), сводятся к одному автору. Если у того же
-	// creator_id есть подписи ровно с ОДНОГО ВК-аккаунта (и никаких других
-	// ВК-аккаунтов на этом creator_id нет — то есть это не перезаливщик чужих паков),
-	// Steam-подписи примыкают к тому же человеку.
+	// паках (accounts.size === 0), сводятся к одному автору.
+	//
+	// К ВК-аккаунту Steam-подписи при этом НЕ примыкают: один перезалитый чужой
+	// ВК-пак в Мастерскую (зеркало в pack_steam) или случайное совпадение частого
+	// имени («Валерия», «1», «GG») связывало чужой Steam-аккаунт с ВК-автором
+	// и приписывало ВК-автору посторонние Steam-паки (например, пак 24963 «500 рублей»
+	// автора danil попадал к MagneticalSmith из-за перезалитой им «#128 Солянки»).
+	// Авторы, публикующиеся под одним ником на обеих площадках, и так сводятся
+	// по общему author_key, а опечатки на одну букву по-прежнему ловит проход ниже.
 	const bySteamCreator = new Map();
 	const seenBySteamCreator = new Map();
-	const vkAccountsBySteamCreator = new Map();
 
 	for (const item of signatures.values()) {
 		for (const creator of item.steamSeen) {
 			const all = seenBySteamCreator.get(creator) ?? [];
 			all.push(item);
 			seenBySteamCreator.set(creator, all);
-		}
-
-		// ВК-аккаунты, встреченные на этом creator_id в одиночных паках
-		if (item.accounts.size > 0) {
-			for (const creator of item.steamSeen) {
-				const vkSet = vkAccountsBySteamCreator.get(creator) ?? new Set();
-
-				for (const acc of item.accounts) {
-					if (!acc.startsWith('?')) {
-						vkSet.add(acc);
-					}
-				}
-
-				vkAccountsBySteamCreator.set(creator, vkSet);
-			}
 		}
 
 		if (item.accounts.size > 0 || aliased.has(item.key)) {
@@ -413,41 +402,8 @@ export async function mergeAuthors() {
 	for (const [creator, group] of bySteamCreator) {
 		const own = group.filter(item => !steamAliased.has(item.key));
 
-		// Если этот аккаунт Мастерской Steam связан ровно с одним ВК-аккаунтом,
-		// примыкаем его Steam-подписи к тому же человеку (ВК-группе этого аккаунта).
-		// canon_steam такой группе не ставится намеренно: в каноне участвуют паки ВК,
-		// и один перезалив в Мастерскую не должен отдавать авторство ВК-автора
-		const vkAccounts = vkAccountsBySteamCreator.get(creator);
-		let vkOwn = null;
-
-		if (own.length > 0 && vkAccounts && vkAccounts.size === 1) {
-			const vkAcc = [...vkAccounts][0];
-			const candidate = (byAccount.get(vkAcc) ?? []).filter(item => !aliased.has(item.key));
-
-			if (candidate.length > 0) {
-				vkOwn = candidate;
-			}
-		}
-
-		if (vkOwn) {
-			const combined = [...vkOwn, ...own];
-			const best = bestSpelling(combined.flatMap(item => spellingCounts(item)));
-			const canonKey = combined
-				.slice()
-				.sort((a, b) => b.packs - a.packs || a.key.length - b.key.length || a.key.localeCompare(b.key))[0].key;
-
-			for (const item of combined) {
-				write.run(canonKey, best, item.key);
-			}
-
-			steamPeople++;
-			steamMerged += own.length;
-			say('authors', `${best} (Steam+ВК): ${own.map(item => item.key).join(', ')}`);
-			continue;
-		}
-
 		// Строгое правило для canon_steam: метку получают только чистые Steam-подписи
-		// (accounts.size === 0 && steamCreators.size === 1), не примыкающие к ВК-группе.
+		// (accounts.size === 0 && steamCreators.size === 1).
 		// Опечатка из steamAliased получает метку, только если её двойник — тоже чистая
 		// Steam-подпись того же creator_id: иначе опечатка чужого или многоаккаунтного
 		// автора отдала бы его canon_key через canon_steam
