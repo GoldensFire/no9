@@ -433,9 +433,9 @@ export const upsertPackSteam = db.prepare(`
 	INSERT INTO pack_steam (
 		package_id, steam_id, target_package_id, is_primary, hcontent, sha1,
 		creator_id, title, file_size, subscriptions, views, revision,
-		created_at, updated_at, preview_url, state, synced_at
+		created_at, updated_at, preview_url, state, synced_at, description
 	)
-	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+	VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 	ON CONFLICT (package_id) DO UPDATE SET
 		steam_id = excluded.steam_id,
 		target_package_id = excluded.target_package_id,
@@ -452,7 +452,8 @@ export const upsertPackSteam = db.prepare(`
 		updated_at = excluded.updated_at,
 		preview_url = excluded.preview_url,
 		state = excluded.state,
-		synced_at = excluded.synced_at
+		synced_at = excluded.synced_at,
+		description = excluded.description
 `);
 
 export const refreshPackSteamMeta = db.prepare(`
@@ -467,7 +468,8 @@ export const refreshPackSteamMeta = db.prepare(`
 		updated_at = COALESCE(?, updated_at),
 		preview_url = COALESCE(?, preview_url),
 		state = ?,
-		synced_at = ?
+		synced_at = ?,
+		description = ?
 	WHERE package_id = ?
 `);
 

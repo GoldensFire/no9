@@ -44,6 +44,7 @@ import { DatabaseSync } from 'node:sqlite';
 // Отпечаток строки считается не здесь, а рядом: тем же счётом пользуется сверка
 // с базой наверху, и разойтись им нельзя (см. scripts/deploy/rowhash.js)
 import { digest, literal, rowHash, SKIP } from './deploy/rowhash.js';
+import { COLUMNS as MANAGED_COLUMNS } from './deploy/columns.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dbPath = path.join(root, 'data', 'sibase.db');
@@ -351,11 +352,24 @@ function main() {
 	const schemas = Object.fromEntries(TABLES.map(table => [table, schemaOf(db, table)]));
 
 	// Отпечатка два, и это не мелочь. Новая колонка в таблице значит «выкладывай
-	// всё заново»: наверху её нет, и одними INSERT туда не попасть. Новый указатель
-	// не значит ничего подобного — CREATE INDEX IF NOT EXISTS уходит наверх в конце
-	// каждой выгрузки, любой. А считался он до сих пор той же «правкой схемы»
-	// и тянул за собой всю базу вставками ради одной строчки DDL.
-	const tableHash = digest(TABLES.map(table => schemas[table].table).join('\n'));
+	// всё заново»: наверху её нет, и одними INSERT туда не попасть. Исключение —
+	// колонки, которые addMissingColumns() досылает в D1 через ALTER TABLE до заливки
+	// (см. scripts/deploy/columns.js): ради них переливать все 200 МБ packages незачем.
+	const baseTableSql = table => {
+		let sql = schemas[table].table;
+
+		for (const [colTable, colName, colDef] of MANAGED_COLUMNS) {
+			if (colTable !== table) {
+				continue;
+			}
+
+			const escapedDef = colDef.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+			sql = sql.replace(new RegExp(`,\\s*${colName}\\s+${escapedDef}(?=\\s*\\)$)`, 'i'), '');
+		}
+
+		return sql;
+	};
+	const tableHash = digest(TABLES.map(baseTableSql).join('\n'));
 	const indexes = TABLES.flatMap(table => schemas[table].indexes);
 	const indexHash = digest(indexes.map(index => index.sql).join('\n'));
 	// Ключ 'tables' новый: под старыми правилами тот же отпечаток лежал в 'schema'

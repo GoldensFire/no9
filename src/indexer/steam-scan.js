@@ -17,6 +17,7 @@
 
 import { config } from '../config.js';
 import { db } from '../db.js';
+import { cleanSteamDescription } from '../steam-description.js';
 import { getSteamSession } from '../steam/session.js';
 import {
 	getPublishedFileDetails,
@@ -63,7 +64,7 @@ const INITIAL_PUB_LOOKBACK_MS = 14 * 86_400_000;
 
 const findSteamById = db.prepare(`
 	SELECT ps.package_id, ps.steam_id, ps.target_package_id, ps.is_primary,
-		ps.hcontent, ps.state, p.status, p.url
+		ps.hcontent, ps.state, ps.description, p.status, p.url, p.rounds
 	FROM pack_steam ps
 	JOIN packages p ON p.id = ps.package_id
 	WHERE ps.steam_id = ?
@@ -176,6 +177,10 @@ function syncWorkshopItem(item, now, tally) {
 
 	const createdAt = item.createdAt > 0 ? item.createdAt : now;
 	const updatedAt = item.updatedAt > 0 ? item.updatedAt : createdAt;
+	const hasDescription = typeof item.description === 'string';
+	const cleanedDescription = hasDescription
+		? cleanSteamDescription(item.description, existing?.rounds ?? null)
+		: (existing?.description ?? null);
 
 	if (existing) {
 		const contentChanged = Boolean(existing.hcontent && existing.hcontent !== item.hcontent);
@@ -199,6 +204,7 @@ function syncWorkshopItem(item, now, tally) {
 				item.previewUrl || null,
 				'ok',
 				now,
+				cleanedDescription,
 			);
 
 			// При обновлении «на месте» vk_ts не трогаем, чтобы правка опечатки
@@ -220,6 +226,7 @@ function syncWorkshopItem(item, now, tally) {
 			item.previewUrl || null,
 			'ok',
 			now,
+			cleanedDescription,
 			existing.package_id,
 		);
 
@@ -282,6 +289,7 @@ function syncWorkshopItem(item, now, tally) {
 		item.previewUrl || null,
 		'ok',
 		now,
+		cleanedDescription,
 	);
 
 	tally.added++;

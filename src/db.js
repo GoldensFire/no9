@@ -213,7 +213,8 @@ CREATE TABLE IF NOT EXISTS pack_steam (
 	updated_at INTEGER,
 	preview_url TEXT,
 	state TEXT NOT NULL DEFAULT 'ok',
-	synced_at INTEGER NOT NULL
+	synced_at INTEGER NOT NULL,
+	description TEXT
 );
 
 -- Покрывающий указатель для выдачи сайта (steamOf в cf/src/library/steam.js):
@@ -409,6 +410,13 @@ const durationColumns = new Set(db.prepare(`PRAGMA table_info(pack_duration)`).a
 
 if (!durationColumns.has('breakdown')) {
 	db.exec(`ALTER TABLE pack_duration ADD COLUMN breakdown TEXT`);
+}
+
+// Дозаливка description (очищенное описание из Мастерской Steam) в существующую pack_steam
+const steamColumns = new Set(db.prepare(`PRAGMA table_info(pack_steam)`).all().map(c => c.name));
+
+if (!steamColumns.has('description')) {
+	db.exec(`ALTER TABLE pack_steam ADD COLUMN description TEXT`);
 }
 
 for (const [name, definition] of [

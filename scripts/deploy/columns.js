@@ -54,7 +54,7 @@ import { askRows } from './d1.js';
  * в существующие строки тем, что в определении, и обязательной колонке
  * без умолчания взяться в старой строке неоткуда.
  */
-const COLUMNS = [
+export const COLUMNS = [
 	// На чей комментарий это ответ. Разговор под паком был плоским, ветки
 	// в нём появились вместе с этой колонкой (см. cf/src/library/comments.js).
 	['comments', 'parent_id', 'INTEGER'],
@@ -91,6 +91,8 @@ const COLUMNS = [
 	// обеспечивает ix_users_steam следом в cf/schema.sql. Все привязанные аккаунты
 	// Steam (если их несколько) лежат в таблице user_steam, как user_vk для ВК
 	['users', 'steam_id', 'TEXT'],
+	// Очищенное описание пака из Мастерской Steam (без автошаблона SIGame, см. src/steam-description.js)
+	['pack_steam', 'description', 'TEXT'],
 ];
 
 /**

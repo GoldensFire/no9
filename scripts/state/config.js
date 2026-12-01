@@ -151,7 +151,7 @@ export const MARKUP_TABLES = [
 		columns: [
 			'steam_id', 'target_package_id', 'is_primary', 'hcontent', 'sha1', 'creator_id',
 			'title', 'file_size', 'subscriptions', 'views', 'revision',
-			'created_at', 'updated_at', 'preview_url', 'state', 'synced_at',
+			'created_at', 'updated_at', 'preview_url', 'state', 'synced_at', 'description',
 		],
 	},
 ];
