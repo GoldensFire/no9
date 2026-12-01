@@ -225,6 +225,7 @@ export async function discover({
 	known = new Map(),
 	channels = [],
 	channelYield = new Map(),
+	extraRefs = [],
 	rescan = false,
 	preferInnertubeSearch = false,
 	wave = 1,
@@ -350,7 +351,7 @@ export async function discover({
 		return 1;
 	};
 	const sortedChannels = [...channels]
-		.filter(c => (c.sigame_videos || 0) > 0 || c.source === 'twitch' || c.source === 'manual')
+		.filter(c => (c.sigame_videos || 0) > 0 || c.source === 'twitch' || c.source === 'telegram' || c.source === 'manual')
 		.sort((a, b) => channelRank(b) - channelRank(a) || (a.last_checked_at || 0) - (b.last_checked_at || 0));
 	// В глубоком/бесконечном режиме обходим все известные каналы, не отрезая хвост после 250
 	const channelPool = deep ? sortedChannels : sortedChannels.slice(0, backfill ? 250 : 120);
@@ -386,6 +387,15 @@ export async function discover({
 		}
 	};
 	await Promise.all(Array.from({ length: Math.min(CHANNEL_CONCURRENCY, channelPool.length) }, channelWorker));
+
+	// 2.5 Прямые ссылки из Telegram-моста (ловит unlisted-ролики и архивы из постов стримеров)
+	const tgHintIds = new Set();
+	for (const ref of extraRefs) {
+		const id = String(ref?.id || '').trim();
+		if (!/^[A-Za-z0-9_-]{11}$/.test(id)) continue;
+		addCandidate(id, ref.source || 'telegram');
+		if (ref.sigameHint) tgHintIds.add(id);
+	}
 
 	const skipped = {
 		seen: 0,
@@ -445,36 +455,46 @@ export async function discover({
 	if (isDataQuotaHit() && !stats.mode.includes('квота')) {
 		stats.mode = 'innertube (квота data-v3 исчерпана)';
 	}
-	// Если InnerTube player вернул botCheck/сбой (в локальном режиме или при backfill без порога по дате),
-	// но превью из search/browse уже содержит название и длину >= 15 мин, всё равно пускаем видео
-	// в просмотр, чтобы проверка на бота не срезала сотни готовых кандидатов.
-	if (preferInnertubeSearch || channelCutoff === 0) {
+	// Если InnerTube player вернул botCheck/сбой, но превью из search/browse уже содержит
+	// название и длину >= 15 мин, всё равно пускаем видео в просмотр (в ежедневном режиме —
+	// только ролики из свежего поиска или с датой не старше channelCutoff), чтобы проверка на
+	// бота не срезала готовых кандидатов.
+	if (preferInnertubeSearch || channelCutoff === 0 || botChecked > 0) {
 		const missingSet = new Set(missing);
 		for (const id of toFetch) {
 			if (videos.has(id) || missingSet.has(id)) continue;
-			const p = candidates.get(id)?.preview;
-			if (p && p.title && !p.isLive && (p.length || 0) >= 900) {
-				videos.set(id, {
-					id,
-					vodId: `yt:${id}`,
-					channelId: p.channelId || '',
-					channelTitle: p.channelTitle || '',
-					title: p.title,
-					description: '',
-					publishedAt: p.publishedAt || 0,
-					length: p.length,
-					views: null,
-					embeddable: true,
-					ageRestricted: false,
-					isLive: false,
-				});
+			const entry = candidates.get(id);
+			const p = entry?.preview;
+			if (!p || !p.title || p.isLive || (p.length || 0) < 900) continue;
+			if (channelCutoff > 0 && !preferInnertubeSearch) {
+				const freshEnough = p.publishedAt > 0
+					? p.publishedAt >= channelCutoff
+					: entry.sources.has('search');
+				if (!freshEnough) continue;
 			}
+			videos.set(id, {
+				id,
+				vodId: `yt:${id}`,
+				channelId: p.channelId || '',
+				channelTitle: p.channelTitle || '',
+				title: p.title,
+				description: '',
+				publishedAt: p.publishedAt || 0,
+				length: p.length,
+				views: null,
+				embeddable: true,
+				ageRestricted: false,
+				isLive: false,
+			});
 		}
 	}
 	stats.videosFetched = videos.size;
 	skipped.missing = missing.length;
 	if (botChecked > 0) {
-		const msg = `InnerTube player: YouTube закрыл ${botChecked} из ${toFetch.length} видео проверкой на бота (положите data/youtube-api-key.txt или смените IP)`;
+		const hint = isDataQuotaHit()
+			? 'суточная квота YouTube Data API v3 исчерпана — до следующего сброса используются превью'
+			: 'положите data/youtube-api-key.txt или смените IP';
+		const msg = `InnerTube player: YouTube закрыл ${botChecked} из ${toFetch.length} видео проверкой на бота (${hint})`;
 		stats.errors.push(msg);
 		console.warn(`⚠️ ${msg}`);
 	}
@@ -482,11 +502,12 @@ export async function discover({
 	const todo = [];
 	for (const [id, v] of videos) {
 		const srcs = [...(candidates.get(id)?.sources || [])];
-		if (channelCutoff > 0 && v.publishedAt > 0 && v.publishedAt < channelCutoff) {
+		const fromTelegram = srcs.some(s => s.startsWith('telegram'));
+		if (!fromTelegram && channelCutoff > 0 && v.publishedAt > 0 && v.publishedAt < channelCutoff) {
 			skipped.old++;
 			continue;
 		}
-		const check = shouldSkipVideo(v, { requireTitleMatch: true });
+		const check = shouldSkipVideo(v, { requireTitleMatch: !tgHintIds.has(id) });
 		if (check.skip) {
 			noteSkipReason(check.reason);
 			continue;

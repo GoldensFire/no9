@@ -14,7 +14,7 @@
 import { db } from '../db.js';
 import { MUTE, questionFingerprint } from '../plagiarism.js';
 import { parseContentXml } from '../siq.js';
-import { withPackArchive } from './pipeline.js';
+import { retryNetwork, withPackArchive } from './pipeline.js';
 
 const loadDonorPackRow = db.prepare(`
 	SELECT id, name, file_name, source_key, url, vk_topic, vk_comment, status, indexed_at
@@ -77,7 +77,7 @@ export function createDonorQuestionLoader(needs, { onArchive = null } = {}) {
 			}
 
 			try {
-				return await withPackArchive(row, async archive => {
+				return await retryNetwork(() => withPackArchive(row, async archive => {
 					const entry = archive.find('content.xml');
 
 					if (!entry) {
@@ -110,7 +110,7 @@ export function createDonorQuestionLoader(needs, { onArchive = null } = {}) {
 					}
 
 					return byFp;
-				});
+				}), 2);
 			} catch {
 				// Донор умер, Steam не отдал манифест, ВК отказал — разбор вора
 				// собирается и без него: в колонке донора останется место

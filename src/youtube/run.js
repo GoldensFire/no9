@@ -13,6 +13,7 @@ import { createYoutubeGemini, KeyBlockedError, QuotaExhaustedError } from './gem
 import { AgeRestrictedError, createLocalScanner, LOCAL_PLAN_KEY, LocalBotCheckError, LocalExtractorError, scanYoutubeVideoLocal } from './local.js';
 import { details, markdown, writeSummary } from './report.js';
 import { scanYoutubeVideo } from './scan.js';
+import { pruneTelegramQueue, readTelegramQueue } from '../video/store.js';
 import {
 	aliveYoutubeVideos, channelYieldStats, confirmedTwitchLogins, ensureYoutubeSchema,
 	getKvJson, getKvTime, knownYoutubeChannels, knownYoutubeVideos, markAliveYoutube,
@@ -25,6 +26,16 @@ const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '.
 const WEEK_MS = 7 * 864e5;
 const MAX_RESET_WAIT_MS = 15 * 60_000;
 const sleep = ms => new Promise(res => setTimeout(res, ms));
+const ERROR_LOG = path.join(root, 'data', 'youtube.log');
+
+function appendErrorLog(msg) {
+	try {
+		fs.mkdirSync(path.dirname(ERROR_LOG), { recursive: true });
+		fs.appendFileSync(ERROR_LOG, `[${new Date().toISOString()}] ${msg}\n`, 'utf8');
+	} catch {
+		// не мешаем основному ходу, если лог недоступен
+	}
+}
 
 /*
  * Ключи запуска:
@@ -145,6 +156,10 @@ export async function run(o = options()) {
 	try {
 		for (let wave = 1; !stopRequested; wave++) {
 			const started = Date.now();
+			let fatalStop = false;
+			let coolPause = false;
+			let results = [];
+			try {
 			if (loopMode) {
 				console.log(`\n══════ YouTube волна #${wave} (${new Date(started).toLocaleTimeString('ru-RU')}) ══════`);
 				if (started - sessionSkippedResetAt >= SESSION_SKIP_TTL_MS && sessionSkipped.size > 0) {
@@ -156,6 +171,7 @@ export async function run(o = options()) {
 			let known = new Map();
 			let channels = [];
 			let channelYield = new Map();
+			let tgQueue = [];
 			let alive = null;
 			let bridge = null;
 
@@ -170,6 +186,7 @@ export async function run(o = options()) {
 				known = await knownYoutubeVideos();
 				channels = await knownYoutubeChannels();
 				channelYield = await channelYieldStats();
+				tgQueue = await readTelegramQueue('youtube');
 
 				// Мост Twitch → YouTube: на 1-й волне по правилам (неделя / --sync-channels / локальный backfill),
 				// в бесконечном режиме — дополнительно раз в сутки.
@@ -204,6 +221,7 @@ export async function run(o = options()) {
 					known,
 					channels,
 					channelYield,
+					extraRefs: tgQueue,
 					rescan: o.rescan,
 					preferInnertubeSearch: o.engine === 'local' || o.engine === 'hybrid',
 					wave,
@@ -213,6 +231,9 @@ export async function run(o = options()) {
 				items = discovery.todo;
 				if (useD1 && discovery.checkedChannelIds.length) {
 					await markChannelsChecked(discovery.checkedChannelIds);
+				}
+				if (useD1 && tgQueue.length) {
+					await pruneTelegramQueue('youtube', new Set(known.keys()));
 				}
 			}
 
@@ -234,15 +255,16 @@ export async function run(o = options()) {
 
 			const ctx = { index, gemini, local: localScanner, log: s => console.log(s) };
 
-			const results = [];
 			let stoppedReason = null;
-			let fatalStop = false;
-			let coolPause = false;
 			let waitedQuotaReset = false;
 			let geminiExhausted = false;
 			let skippedAge = 0;
 			let consecutiveSystemic = 0;
+			let consecutiveExtractor = 0;
+			let consecutiveD1Errors = 0;
 			const MAX_CONSECUTIVE_SYSTEMIC = 5;
+			const MAX_CONSECUTIVE_EXTRACTOR = 3;
+			const MAX_CONSECUTIVE_D1 = 3;
 
 			const queue = Number.isFinite(o.limit) ? items.slice(0, o.limit) : items;
 			for (let idx = 0; idx < queue.length; idx++) {
@@ -297,9 +319,11 @@ export async function run(o = options()) {
 					try {
 						res = await scanYoutubeVideoLocal(v, ctx);
 						consecutiveSystemic = 0;
+						consecutiveExtractor = 0;
 					} catch (err) {
 						if (err instanceof AgeRestrictedError) {
 							consecutiveSystemic = 0;
+							consecutiveExtractor = 0;
 							if (o.engine === 'hybrid' && gemini && !geminiExhausted) {
 								console.log(`  [hybrid] ролик 18+ → передаю в Gemini Video API`);
 								try {
@@ -321,20 +345,30 @@ export async function run(o = options()) {
 								continue;
 							}
 						} else if (err instanceof LocalExtractorError) {
-							stoppedReason = err.message;
-							console.warn(`⚠️ ${stoppedReason}`);
-							fatalStop = true;
-							break;
+							consecutiveExtractor++;
+							appendErrorLog(`extractor (${v.id}, #${consecutiveExtractor}/${MAX_CONSECUTIVE_EXTRACTOR}): ${err.message}`);
+							if (consecutiveExtractor >= MAX_CONSECUTIVE_EXTRACTOR) {
+								stoppedReason = `${consecutiveExtractor} видео подряд: ${err.message}`;
+								console.warn(`⚠️ ${stoppedReason}`);
+								fatalStop = true;
+								break;
+							}
+							sessionSkipped.add(v.id);
+							console.warn(`  ⚠️ ${err.message} (#${consecutiveExtractor}/${MAX_CONSECUTIVE_EXTRACTOR}) — пропускаю ролик`);
+							continue;
 						} else if (err instanceof LocalBotCheckError) {
 							stoppedReason = err.message;
+							appendErrorLog(`bot-check (${v.id}): ${stoppedReason}`);
 							console.warn(`⚠️ ${stoppedReason}`);
 							coolPause = true;
 							break;
 						} else {
+							consecutiveExtractor = 0;
 							if (err.systemic) {
 								consecutiveSystemic++;
 								if (consecutiveSystemic >= MAX_CONSECUTIVE_SYSTEMIC) {
 									stoppedReason = `${consecutiveSystemic} видео подряд упали с системной ошибкой yt-dlp (${err.message}) — прогон остановлен`;
+									appendErrorLog(`systemic (${v.id}): ${stoppedReason}`);
 									console.warn(`⚠️ ${stoppedReason}`);
 									coolPause = true;
 									break;
@@ -357,38 +391,60 @@ export async function run(o = options()) {
 				console.log(`  → ${packNote} [${metric}]`);
 
 				if (useD1 && !item.gone) {
-					if (res.status === 'done') {
-						const { notified } = await saveYoutubePackStreams(v, res.packs);
-						if (notified) console.log(`  звонков авторам: ${notified}`);
-						if (v.channelId && (res.packs.length > 0 || (res.signs || 0) > 0)) {
-							await upsertYoutubeChannels([{
-								channelId: v.channelId,
-								title: v.channelTitle,
-								source: item.source.includes('channel') ? 'channel' : 'search',
-								sigameDelta: 1,
-							}]);
+					try {
+						if (res.status === 'done') {
+							const { notified } = await saveYoutubePackStreams(v, res.packs);
+							if (notified) console.log(`  звонков авторам: ${notified}`);
+							if (v.channelId && (res.packs.length > 0 || (res.signs || 0) > 0)) {
+								await upsertYoutubeChannels([{
+									channelId: v.channelId,
+									title: v.channelTitle,
+									source: item.source.includes('channel') ? 'channel' : 'search',
+									sigameDelta: 1,
+								}]);
+							}
+						}
+						await saveYoutubeVideos([{
+							...v,
+							source: item.source,
+							status: res.status,
+							calls: res.calls,
+							tokensIn: res.tokensIn,
+							signs: res.signs,
+							planKey: res.planKey,
+							error: res.error,
+						}]);
+						consecutiveD1Errors = 0;
+					} catch (d1Err) {
+						consecutiveD1Errors++;
+						appendErrorLog(`D1 save (${v.id}, #${consecutiveD1Errors}/${MAX_CONSECUTIVE_D1}): ${d1Err.message}`);
+						console.warn(`  ⚠️ D1 не принял результат для ${v.id}: ${d1Err.message}`);
+						if (consecutiveD1Errors >= MAX_CONSECUTIVE_D1) {
+							stoppedReason = `D1 отказал ${consecutiveD1Errors} раз подряд (${d1Err.message}) — пауза перед повтором`;
+							console.warn(`⚠️ ${stoppedReason}`);
+							coolPause = true;
+							break;
 						}
 					}
-					await saveYoutubeVideos([{
-						...v,
-						source: item.source,
-						status: res.status,
-						calls: res.calls,
-						tokensIn: res.tokensIn,
-						signs: res.signs,
-						planKey: res.planKey,
-						error: res.error,
-					}]);
 				}
 			}
 
 			// 3. Итог волны
+			if (stoppedReason && stoppedReason !== 'остановлено пользователем') {
+				appendErrorLog(`волна #${wave} остановлена: ${stoppedReason}`);
+			}
 			writeSummary(markdown({
 				alive, bridge, discovery, results, index,
 				took: Date.now() - started, stoppedReason,
 				engine: o.engine, skippedAge,
 			}));
 			if (o.out) fs.writeFileSync(o.out, JSON.stringify(results.map(details), null, '\t'));
+			} catch (waveErr) {
+				appendErrorLog(`сбой волны #${wave}: ${waveErr?.stack || waveErr?.message || waveErr}`);
+				if (!loopMode) throw waveErr;
+				console.error(`⚠️ Сбой волны #${wave}: ${waveErr?.message || waveErr}`);
+				coolPause = true;
+			}
 
 			if (!loopMode || stopRequested || fatalStop) break;
 

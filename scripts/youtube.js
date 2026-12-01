@@ -11,9 +11,20 @@
 //
 // Остальные ключи — в src/youtube/run.js; план — youtube-gemini-plan.md.
 
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { run } from '../src/youtube/run.js';
+
+const errorLog = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'youtube.log');
 
 run().catch(error => {
 	console.error(error);
+	try {
+		fs.mkdirSync(path.dirname(errorLog), { recursive: true });
+		fs.appendFileSync(errorLog, `[${new Date().toISOString()}] fatal: ${error?.stack || error}\n`, 'utf8');
+	} catch {
+		// игнорируем, если некуда писать
+	}
 	process.exit(1);
 });

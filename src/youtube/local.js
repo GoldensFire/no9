@@ -30,7 +30,9 @@ export const LOCAL_PLAN_KEY = 'local-v1/tesseract';
 const MAX_LOCAL_FRAMES = 75;
 const MAX_OPENING_FRAMES = 10;
 const PROBE_FRACTIONS = [0.08, 0.24, 0.40, 0.56, 0.72, 0.88];
-const FORMAT_SELECTOR = 'bestvideo[height<=720][ext=mp4]/best[height<=720][ext=mp4]/bestvideo[height<=720]/best[height<=720]/best';
+// Предпочитаем H.264 (avc1) 720p MP4: программное декодирование AV1 (itag=398)
+// в 8 параллельных ffmpeg грузит CPU в разы сильнее и чаще упирается в таймаут 35 с.
+const FORMAT_SELECTOR = 'bestvideo[height<=720][vcodec^=avc1][ext=mp4]/best[height<=720][vcodec^=avc1][ext=mp4]/bestvideo[height<=720][ext=mp4]/best[height<=720][ext=mp4]/bestvideo[height<=720]/best[height<=720]/best';
 const FFMPEG_TIMEOUT_MS = 35_000;
 const YTDLP_TIMEOUT_MS = 75_000;
 const sleep = ms => new Promise(res => setTimeout(res, ms));
@@ -251,8 +253,8 @@ async function resolveStreamUrl(videoId, scanner) {
 					? `YouTube запросил проверку на бота (${ckNote} — обновите их или передайте --cookies-from-browser)`
 					: 'YouTube запросил проверку на бота (передайте --cookies или --cookies-from-browser)');
 			}
-			if (/n challenge solving failed|Signature solving failed|addOnDisposeCallback|Only images are available for download/i.test(msg)) {
-				const detail = stderr.split(/\r?\n/).find(l => /addOnDisposeCallback|challenge solving failed|Only images are available/i.test(l))?.slice(0, 180) || '';
+			if (/n challenge solving failed|Signature solving failed|addOnDisposeCallback/i.test(msg)) {
+				const detail = stderr.split(/\r?\n/).find(l => /addOnDisposeCallback|challenge solving failed|Signature solving failed/i.test(l))?.slice(0, 180) || '';
 				throw new LocalExtractorError(`yt-dlp не смог решить JS-челлендж YouTube (обновите yt-dlp / yt-dlp-ejs)${detail ? `: ${detail}` : ''}`);
 			}
 			if (/video unavailable|private video|has been removed|account associated|members-only|join this channel|premieres in/i.test(msg)) {
@@ -260,14 +262,14 @@ async function resolveStreamUrl(videoId, scanner) {
 				throw new LocalVideoGoneError(firstErr);
 			}
 			const isTransient = Boolean(err.killed || err.signal === 'SIGTERM' || err.code === 'ETIMEDOUT'
-				|| /timed out|connection reset|remote end closed|HTTP Error 5\d\d|Unable to download webpage/i.test(stderr));
+				|| /timed out|connection reset|remote end closed|HTTP Error 5\d\d|Unable to download webpage|Failed to resolve|getaddrinfo|Temporary failure in name resolution|Errno 1100[12]|EOF occurred/i.test(stderr));
 			if (isTransient && attempt < 2) {
 				await sleep(2000);
 				continue;
 			}
 			const reason = cleanToolError('yt-dlp', err, YTDLP_TIMEOUT_MS);
 			const wrapped = new Error(reason.startsWith('таймаут') ? reason : `yt-dlp: ${reason}`);
-			if (/please sign in|requested format is not available/i.test(msg)) {
+			if (/please sign in|requested format is not available|Only images are available for download/i.test(msg)) {
 				wrapped.systemic = true;
 			}
 			throw wrapped;
@@ -374,15 +376,46 @@ export async function scanYoutubeVideoLocal(video, ctx) {
 	const showmanState = { cropTries: 0, maxCrops: 3, ffmpeg: scanner.ffmpeg, tmp: scanner.tmp };
 	let errors = 0;
 	let lastError = '';
+	let consecutiveErrors = 0;
+	let streamRefreshed = false;
+	let refreshPromise = null;
+	let streamDead = false;
+
+	// Однократное обновление прямого URL потока при массовом сбое ffmpeg
+	// (например, если CDN-узел googlevideo перестал резолвиться или вернул 403).
+	const refreshStreamUrl = async () => {
+		if (streamRefreshed) return false;
+		if (!refreshPromise) {
+			refreshPromise = (async () => {
+				try {
+					const fresh = await resolveStreamUrl(video.id, scanner);
+					streamUrl = fresh;
+					streamRefreshed = true;
+					consecutiveErrors = 0;
+					ctx.log?.(`  [local] обновил URL потока после сбоев ffmpeg (${lastError.slice(0, 80)})`);
+					return true;
+				} catch {
+					streamRefreshed = true;
+					return false;
+				} finally {
+					refreshPromise = null;
+				}
+			})();
+		}
+		return refreshPromise;
+	};
 
 	const shoot = async times => {
+		if (streamDead) return;
 		const todo = [...new Set(times.map(Math.round))]
 			.filter(t => !frames.has(t) && t >= 5 && t < duration - 5);
 		if (!todo.length) return;
+		const retriedAfterRefresh = new Set();
 		let cursor = 0;
 		const worker = async () => {
-			while (cursor < todo.length) {
+			while (cursor < todo.length && !streamDead) {
 				const t = todo[cursor++];
+				if (frames.has(t)) continue;
 				const png = path.join(scanner.tmp, `${video.id}_${t}.png`);
 				try {
 					const rgb = await grabYoutubeFrame(scanner.ffmpeg, streamUrl, t, png);
@@ -391,9 +424,22 @@ export async function scanYoutubeVideoLocal(video, ctx) {
 					const host = rgb ? await inspectShowman(rgb, lines, png, showmanState) : null;
 					const an = analyzeFrame(lines, ctx.index);
 					frames.set(t, { t, matches: an.matches, names: an.names, sign: an.sign, words: frameWords(lines), host });
+					consecutiveErrors = 0;
 				} catch (e) {
 					errors++;
+					consecutiveErrors++;
 					lastError = e.message;
+					if (consecutiveErrors >= 4 && !streamRefreshed) {
+						const ok = await refreshStreamUrl();
+						if (ok && !retriedAfterRefresh.has(t)) {
+							retriedAfterRefresh.add(t);
+							todo.push(t);
+						} else if (!ok) {
+							streamDead = true;
+						}
+					} else if (streamRefreshed && consecutiveErrors >= 6) {
+						streamDead = true;
+					}
 				} finally {
 					fs.rmSync(png, { force: true });
 				}
@@ -409,6 +455,32 @@ export async function scanYoutubeVideoLocal(video, ctx) {
 		if (!probeTimes.some(p => Math.abs(p - c) < 90)) probeTimes.push(c);
 	}
 	await shoot(probeTimes);
+
+	// Если разведка почти целиком провалилась по сбоям ffmpeg (например, мёртвый CDN-узел),
+	// пробуем один раз обновить URL потока; если не помогло — не гоняем 75 обречённых кадров.
+	if (frames.size < 3 && errors > frames.size) {
+		if (!streamRefreshed && !streamDead && await refreshStreamUrl()) {
+			await shoot(probeTimes);
+		}
+		if (frames.size < 3 && errors > frames.size) {
+			const tried = frames.size + errors;
+			return {
+				status: 'error',
+				engine: 'local',
+				calls: 0,
+				tokensIn: 0,
+				frames: frames.size,
+				signs: [...frames.values()].filter(f => f.sign).length,
+				planKey: LOCAL_PLAN_KEY,
+				error: `${errors} из ${tried} кадров не вышло на разведке: ${lastError}`,
+				packs: [],
+				near: [],
+				names: [],
+				inside: [],
+				ms: Date.now() - started,
+			};
+		}
+	}
 
 	const probeSigns = [...frames.values()].filter(f => f.sign);
 	if (probeSigns.length === 0 && frames.size >= 4) {
@@ -465,7 +537,7 @@ export async function scanYoutubeVideoLocal(video, ctx) {
 	}
 
 	const tried = shot.length + errors;
-	if (tried >= 6 && errors > tried / 2 && verdict.packs.length === 0) {
+	if ((streamDead || (tried >= 6 && errors > tried / 2)) && verdict.packs.length === 0) {
 		return {
 			status: 'error',
 			engine: 'local',

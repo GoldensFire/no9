@@ -13,7 +13,8 @@
 
 import { askRows } from '../../scripts/deploy/d1.js';
 import { PACK_KEY_SQL } from '../keys.js';
-import { commonWords, isYoutubeVod, sameTable, YT_WINDOW_MS } from './marks.js';
+import { isArchivePlatform, isEphemeralPlatform, streamPlatformOf } from '../stream-platform.js';
+import { ARCHIVE_WINDOW_MS, commonWords, sameTable } from './marks.js';
 
 const SCHEMA = [
 	`CREATE TABLE IF NOT EXISTS twitch_vods (
@@ -218,11 +219,11 @@ export async function linkGames(video, packs) {
 			WHERE marks IS NOT NULL AND played_at >= ${num(Date.now() - 61 * 864e5)}`));
 		for (const p of packs) {
 			const me = { vod_id: video.id, channel: video.channel, played_at: video.createdAt + p.from * 1000, t_from: p.from, t_to: p.to, marks: p.marks };
-			const yt = isYoutubeVod(video.id);
-			const timeFilter = yt
-				? `played_at BETWEEN ${num(me.played_at - YT_WINDOW_MS)} AND ${num(me.played_at + YT_WINDOW_MS)}`
+			const archive = isArchivePlatform(streamPlatformOf(video.id));
+			const timeFilter = archive
+				? `played_at BETWEEN ${num(me.played_at - ARCHIVE_WINDOW_MS)} AND ${num(me.played_at + ARCHIVE_WINDOW_MS)}`
 				: `(played_at BETWEEN ${num(me.played_at - 12 * 3600e3)} AND ${num(me.played_at + 12 * 3600e3)}`
-					+ ` OR (vod_id LIKE 'yt:%' AND played_at BETWEEN ${num(me.played_at - YT_WINDOW_MS)} AND ${num(me.played_at + YT_WINDOW_MS)}))`;
+					+ ` OR ((vod_id LIKE 'yt:%' OR vod_id LIKE 'vk:%' OR vod_id LIKE 'rt:%') AND played_at BETWEEN ${num(me.played_at - ARCHIVE_WINDOW_MS)} AND ${num(me.played_at + ARCHIVE_WINDOW_MS)}))`;
 			const near = await askRows(`SELECT vod_id, channel, played_at, t_from, t_to, marks, game, host_bot FROM pack_streams
 				WHERE pack_key = ${str(p.key)} AND vod_id <> ${str(video.id)}
 					AND ${timeFilter}`);
@@ -274,9 +275,10 @@ const NOTIFY_MAX_AGE = 7 * 864e5;
  * @param {string[]} keys паки, впервые найденные на этой записи
  */
 export async function notifyStreamOwners(video, keys) {
-	const youtube = isYoutubeVod(video?.id);
-	if (!keys.length || (!youtube && video.createdAt && Date.now() - video.createdAt > NOTIFY_MAX_AGE)) return 0;
-	const kind = youtube ? 'youtube' : 'stream';
+	const platform = streamPlatformOf(video?.id);
+	const ephemeral = isEphemeralPlatform(platform);
+	if (!keys.length || (ephemeral && video.createdAt && Date.now() - video.createdAt > NOTIFY_MAX_AGE)) return 0;
+	const kind = platform === 'youtube' ? 'youtube' : 'stream';
 	const now = Date.now();
 	let sent = 0;
 	for (const key of keys) {
@@ -331,9 +333,9 @@ export async function notifyStreamOwners(video, keys) {
 	return sent;
 }
 
-/** Записи Twitch, которые полоса показывает живыми (YouTube проверяется отдельно). */
+/** Записи Twitch, которые полоса показывает живыми (внешние площадки с префиксом проверяются отдельно). */
 export async function aliveVods() {
-	const rows = await askRows("SELECT DISTINCT vod_id FROM pack_streams WHERE alive = 1 AND vod_id NOT LIKE 'yt:%'");
+	const rows = await askRows("SELECT DISTINCT vod_id FROM pack_streams WHERE alive = 1 AND vod_id NOT LIKE '%:%'");
 	return rows.map(r => String(r.vod_id));
 }
 
@@ -352,12 +354,12 @@ export async function markAlive(dead, views = []) {
 		await askRows(`DELETE FROM pack_streams WHERE vod_id IN (${ids});
 			UPDATE twitch_vods SET status = 'gone' WHERE vod_id IN (${ids})`);
 	}
-	await askRows("DELETE FROM pack_streams WHERE alive = 0 AND vod_id NOT LIKE 'yt:%'");
+	await askRows("DELETE FROM pack_streams WHERE alive = 0 AND vod_id NOT LIKE '%:%'");
 	for (let i = 0; i < views.length; i += 40) {
 		const part = views.slice(i, i + 40);
 		const cases = part.map(([id, count]) => `WHEN ${str(id)} THEN ${num(count)}`).join(' ');
 		const ids = part.map(([id]) => str(id)).join(', ');
 		await askRows(`UPDATE twitch_vods SET views = CASE vod_id ${cases} ELSE views END WHERE vod_id IN (${ids})`);
 	}
-	await askRows(`UPDATE pack_streams SET checked_at = ${now} WHERE alive = 1 AND vod_id NOT LIKE 'yt:%'`);
+	await askRows(`UPDATE pack_streams SET checked_at = ${now} WHERE alive = 1 AND vod_id NOT LIKE '%:%'`);
 }

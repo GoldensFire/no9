@@ -91,13 +91,13 @@ const ADS_FRAMES = 'https://yandexadexchange.net https://*.yandexadexchange.net'
 const INSIGHTS_BEACON = 'https://cloudflareinsights.com';
 
 /**
- * Плееры Twitch и YouTube: записи стримов и видео смотрят прямо на сайте,
- * рамкой player.twitch.tv или youtube-nocookie.com (см. web/twitch-player.js).
- * Что внутри рамки — дело площадки: её собственные скрипты и картинки правило
- * страницы не касается.
+ * Плееры записей игр: Twitch, YouTube, VK Видео Live, VK Видео и Rutube
+ * (см. web/twitch-player.js). Что внутри рамки — дело площадки: её собственные
+ * скрипты и картинки правило страницы не касается.
  */
 const TWITCH_PLAYER = 'https://player.twitch.tv';
 const YOUTUBE_PLAYER = 'https://www.youtube-nocookie.com https://www.youtube.com';
+const EXT_PLAYERS = 'https://live.vkvideo.ru https://vkvideo.ru https://rutube.ru';
 
 /**
  * Откуда берутся значки людей. У Discord адрес складывается из номера учётной
@@ -162,7 +162,7 @@ const CSP = [
 	`style-src 'self' 'unsafe-inline' https://yastatic.net https://*.adfox.ru`,
 	`img-src 'self' data: blob: ${AVATARS} ${KLIPY} ${ADS}`,
 	`connect-src 'self' blob: ${KLIPY_API} ${METRIKA_WS} ${METRIKA_COM} ${INSIGHTS_BEACON} ${ADS}`,
-	`frame-src ${ADS} ${ADS_FRAMES} ${TWITCH_PLAYER} ${YOUTUBE_PLAYER}`,
+	`frame-src ${ADS} ${ADS_FRAMES} ${TWITCH_PLAYER} ${YOUTUBE_PLAYER} ${EXT_PLAYERS}`,
 	`media-src 'self' blob: data: ${ADS}`,
 	// Объявление приходит со своим шрифтом с yastatic.net. Отдельной строкой
 	// потому, что своих шрифтов у сайта нет вовсе и до сих пор про них молчал

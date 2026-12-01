@@ -64,7 +64,7 @@ export class DeadLinkError extends Error {
  */
 export class StaleLinkError extends Error {
 	constructor(status) {
-		super(`хранилище ВК ответило ${status}: ссылка протухла`);
+		super(`хранилище ВК ответило ${status} (сбой хранилища или протухшая подпись)`);
 		this.name = 'StaleLinkError';
 		this.status = status;
 	}

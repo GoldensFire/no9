@@ -85,7 +85,7 @@ export async function confirmedTwitchLogins() {
 	const rows = await askRows(`SELECT DISTINCT LOWER(channel) AS login FROM twitch_vods
 		WHERE status = 'done' AND (
 			signs >= 5
-			OR vod_id IN (SELECT DISTINCT vod_id FROM pack_streams WHERE vod_id NOT LIKE 'yt:%')
+			OR vod_id IN (SELECT DISTINCT vod_id FROM pack_streams WHERE vod_id NOT LIKE '%:%')
 		)`);
 	return rows.map(r => String(r.login)).filter(Boolean);
 }

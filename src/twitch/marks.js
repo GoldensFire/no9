@@ -21,6 +21,7 @@
 // game: у строк одной игры она одна. Worker только группирует по ней
 // (cf/src/library/streams.js).
 
+import { isArchivePlatform, isOpaqueChannelId, streamPlatformOf } from '../stream-platform.js';
 import { allowedDist, hasLetters, lev, norm, skelOf } from './text.js';
 
 /** Сколько слов хранить у пака на записи. */
@@ -38,13 +39,12 @@ export const COMMON_CHANNELS = 4;
 /** Запас на сдвиг: начало пака на записи известно с точностью до шага кадров. */
 export const OVERLAP_SLACK_S = 10 * 60;
 
-/** Окно сверки стола для YouTube: перезалив часто выходит через 1–14 дней после стрима. */
-export const YT_WINDOW_MS = 14 * 864e5;
+/** Окно сверки стола для архивных площадок (YouTube, VK Видео, Rutube): перезалив часто выходит через 1–14 дней после стрима. */
+export const ARCHIVE_WINDOW_MS = 14 * 864e5;
+export const YT_WINDOW_MS = ARCHIVE_WINDOW_MS;
 
 /** Это строка YouTube (vod_id вида «yt:<id>»)? */
-export const isYoutubeVod = id => String(id || '').startsWith('yt:');
-
-const isYoutubeChannelId = ch => /^UC[\w-]{20,}$/.test(String(ch || ''));
+export const isYoutubeVod = id => streamPlatformOf(id) === 'youtube';
 
 // Слова интерфейса SIGame и чата, которые держатся у всех и ничего про стол
 // не говорят. Остальное такое отсекает частота по каналам (COMMON_CHANNELS).
@@ -126,10 +126,12 @@ function loginSeen(login, words) {
  * @param {Set<string>} common слова, что держатся у многих каналов
  */
 export function sameTable(a, b, common) {
-	if (a.channel === b.channel) return false;
-	const ytPair = isYoutubeVod(a.vod_id) || isYoutubeVod(b.vod_id);
-	if (ytPair) {
-		if (Math.abs(a.played_at - b.played_at) > YT_WINDOW_MS) return false;
+	const pa = streamPlatformOf(a.vod_id);
+	const pb = streamPlatformOf(b.vod_id);
+	if (a.channel === b.channel && pa === pb) return false;
+	const archivePair = isArchivePlatform(pa) || isArchivePlatform(pb);
+	if (archivePair) {
+		if (Math.abs(a.played_at - b.played_at) > ARCHIVE_WINDOW_MS) return false;
 	} else {
 		const aEnd = a.played_at + (a.t_to - a.t_from) * 1000;
 		const bEnd = b.played_at + (b.t_to - b.t_from) * 1000;
@@ -139,8 +141,8 @@ export function sameTable(a, b, common) {
 	const wa = String(a.marks || '').split(' ').filter(Boolean);
 	const wb = String(b.marks || '').split(' ').filter(Boolean);
 	if (!wa.length && !wb.length) return false;
-	if ((!isYoutubeChannelId(b.channel) && loginSeen(b.channel, wa))
-		|| (!isYoutubeChannelId(a.channel) && loginSeen(a.channel, wb))) return true;
+	if ((!isOpaqueChannelId(b.channel) && loginSeen(b.channel, wa))
+		|| (!isOpaqueChannelId(a.channel) && loginSeen(a.channel, wb))) return true;
 
 	const set = new Set(wa.filter(w => !common.has(w)));
 	let shared = 0;

@@ -195,31 +195,52 @@ export async function askRows(sql) {
 
 	const account = await accountId();
 	const url = `${CLOUDFLARE_API}/accounts/${account}/d1/database/${databaseId()}/query`;
-	const init = {
-		method: 'POST',
-		headers: {
-			Authorization: `Bearer ${CLOUDFLARE_ENV.CLOUDFLARE_API_TOKEN}`,
-			'Content-Type': 'application/json',
-		},
-		body: JSON.stringify({ sql }),
+	const headers = {
+		Authorization: `Bearer ${CLOUDFLARE_ENV.CLOUDFLARE_API_TOKEN}`,
+		'Content-Type': 'application/json',
 	};
+	const payload = JSON.stringify({ sql });
 
-	// После долгой сборки статики (80+ с) keep-alive сокет к Cloudflare уже закрыт,
-	// и первый fetch в undici может упасть с UND_ERR_SOCKET — один повтор снимает это.
-	let response;
-	try {
-		response = await fetch(url, init);
-	} catch {
-		response = await fetch(url, init);
+	// Сетевой сбой, 429/5xx, перегрузка D1 или чужой импорт — повторяем с паузой,
+	// а не роняем долгий обход на первом же разовом чихе Cloudflare.
+	const retryWaits = [1500, 4000, 10000, 20000];
+
+	for (let attempt = 0; ; attempt += 1) {
+		let response;
+		try {
+			response = await fetch(url, {
+				method: 'POST',
+				headers,
+				body: payload,
+				signal: AbortSignal.timeout(30_000),
+			});
+		} catch (error) {
+			if (attempt < retryWaits.length) {
+				await new Promise(res => setTimeout(res, retryWaits[attempt]));
+				continue;
+			}
+			throw error;
+		}
+
+		const body = await response.json().catch(() => null);
+
+		if (response.ok && body?.success) {
+			return body.result?.[0]?.results ?? [];
+		}
+
+		const complaint = (body?.errors ?? []).map(item => item.message).filter(Boolean).join('; ') || `HTTP ${response.status}`;
+		const retryable = response.status === 429
+			|| response.status >= 500
+			|| IMPORT_BUSY.test(complaint)
+			|| WORTH_RETRY.test(complaint);
+
+		if (retryable && attempt < retryWaits.length) {
+			await new Promise(res => setTimeout(res, retryWaits[attempt]));
+			continue;
+		}
+
+		throw new Error(complaint);
 	}
-
-	const body = await response.json().catch(() => null);
-
-	if (!response.ok || !body?.success) {
-		throw new Error((body?.errors ?? []).map(item => item.message).join('; ') || `HTTP ${response.status}`);
-	}
-
-	return body.result[0]?.results ?? [];
 }
 
 /**
@@ -227,7 +248,7 @@ export async function askRows(sql) {
  * и «слишком часто» от самого Cloudflare. Всё остальное — наша ошибка в SQL,
  * и повторять её бессмысленно.
  */
-const WORTH_RETRY = /^сеть: |too many requests|rate limit|HTTP (429|5\d\d)|internal error|network connection lost/i;
+const WORTH_RETRY = /^сеть: |too many requests|rate limit|HTTP (429|5\d\d)|internal error|network connection lost|overloaded|unavailable|timed?\s*out|bad gateway|gateway/i;
 
 /**
  * Разбор выгрузки на отдельные запросы.

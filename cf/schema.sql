@@ -937,3 +937,59 @@ CREATE TABLE IF NOT EXISTS steam_author_links (
 );
 
 CREATE INDEX IF NOT EXISTS ix_steam_author_links_creator ON steam_author_links (creator_id);
+
+-- Просмотренные записи стримов и видео на уровне учётной записи: чтобы отметка
+-- «просмотрено» синхронизировалась между устройствами (компьютер, телефон).
+-- watch_key — тот же ключ, что собирает streamWatchKey(vod, packId) в web/twitch-player.js.
+CREATE TABLE IF NOT EXISTS watched_streams (
+	user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+	watch_key TEXT NOT NULL,
+	watched_at INTEGER NOT NULL,
+	PRIMARY KEY (user_id, watch_key)
+);
+
+CREATE INDEX IF NOT EXISTS ix_watched_streams_user ON watched_streams (user_id, watched_at DESC);
+
+-- ————— внешние видеоплощадки (VK Видео Live, VK Видео, Rutube) —————
+--
+-- Единая пара таблиц для всех HLS-площадок: сканеры (src/vklive/, src/vkvideo/,
+-- src/rutube/) складывают найденные паки в ту же pack_streams с префиксом
+-- vod_id ('vkl:...', 'vk:...', 'rt:...'), а метаданные записи и готовый embed_url
+-- (в том числе с hash для VK Видео) хранят здесь.
+CREATE TABLE IF NOT EXISTS ext_videos (
+	vod_id TEXT PRIMARY KEY,
+	platform TEXT NOT NULL,
+	channel_id TEXT NOT NULL,
+	channel_title TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL DEFAULT '',
+	published_at INTEGER NOT NULL,
+	length_s INTEGER NOT NULL,
+	source TEXT NOT NULL DEFAULT '',
+	status TEXT NOT NULL,
+	frames INTEGER NOT NULL DEFAULT 0,
+	signs INTEGER,
+	plan_key TEXT,
+	scanned_at INTEGER,
+	tries INTEGER NOT NULL DEFAULT 0,
+	error TEXT,
+	views INTEGER,
+	embed_url TEXT,
+	embeddable INTEGER NOT NULL DEFAULT 1
+);
+
+CREATE INDEX IF NOT EXISTS ix_ext_videos_plat_pub ON ext_videos (platform, published_at);
+CREATE INDEX IF NOT EXISTS ix_ext_videos_ch ON ext_videos (platform, channel_id);
+
+-- Известные каналы внешних площадок: из категории SIGame, поиска, live-поллера
+-- и моста из socialMedias Twitch-стримеров.
+CREATE TABLE IF NOT EXISTS ext_channels (
+	platform TEXT NOT NULL,
+	channel_id TEXT NOT NULL,
+	title TEXT NOT NULL DEFAULT '',
+	twitch_login TEXT,
+	source TEXT NOT NULL DEFAULT '',
+	sigame_videos INTEGER NOT NULL DEFAULT 0,
+	last_checked_at INTEGER,
+	added_at INTEGER NOT NULL,
+	PRIMARY KEY (platform, channel_id)
+);

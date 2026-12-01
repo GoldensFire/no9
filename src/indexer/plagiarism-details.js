@@ -19,7 +19,7 @@ import { encodeMediaPreview, hasPreviewEncoder, mediaPreviewKey, previewKindFor 
 import { deleteR2Object, hasR2Config, putR2Object } from '../r2.js';
 import { parseContentXml } from '../siq.js';
 import { force, jobs, limit, noPreviews, outOfTime, plagScope, targeted } from './options.js';
-import { withPackArchive } from './pipeline.js';
+import { retryNetwork, withPackArchive } from './pipeline.js';
 import { computePlagiarismReview, consumeLastDetailedReview } from './plagiarism.js';
 import { collectDonorNeeds, createDonorQuestionLoader, loadDonorQuestionsFor } from './plagiarism-donors.js';
 import { say, track } from './progress.js';
@@ -302,7 +302,7 @@ export async function syncPlagiarismDetails() {
 			try {
 				const donorQuestions = await loadDonorQuestionsFor(verdict, loadDonor);
 
-				await withPackArchive(row, async archive => {
+				await retryNetwork(() => withPackArchive(row, async archive => {
 					const contentEntry = archive.find('content.xml');
 
 					if (!contentEntry) {
@@ -348,7 +348,7 @@ export async function syncPlagiarismDetails() {
 					const previewsComplete = wantPreviews && !outOfTime() ? 1 : (syncMap.get(row.id)?.previews_done ?? 0);
 					upsertDetailSync.run(row.id, hash, DETAIL_SCHEMA_VERSION, previewsComplete, Date.now());
 					uploadedPacks++;
-				});
+				}));
 			} catch (error) {
 				if (/^R2 (PUT|DELETE)/.test(error.message) && /HTTP (401|403|404)/.test(error.message)) {
 					fatalError = error;

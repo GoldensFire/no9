@@ -50,6 +50,7 @@ export async function pullCommunityStats() {
 	let topStreamedRows;
 	let vodsCountRow;
 	let ytCountRow;
+	let extCountRow;
 	let usersRow;
 	let playedRow;
 	let plannedRow;
@@ -65,6 +66,7 @@ export async function pullCommunityStats() {
 			topStreamedRows,
 			[vodsCountRow],
 			[ytCountRow],
+			[extCountRow],
 			[usersRow],
 			[playedRow],
 			[plannedRow],
@@ -80,7 +82,10 @@ export async function pullCommunityStats() {
 					COUNT(DISTINCT pack_key) AS streamed_packs,
 					COUNT(DISTINCT channel) AS stream_channels,
 					COUNT(DISTINCT CASE WHEN vod_id LIKE 'yt:%' THEN vod_id END) AS yt_stream_videos,
-					COUNT(DISTINCT CASE WHEN vod_id NOT LIKE 'yt:%' THEN vod_id END) AS twitch_stream_vods
+					COUNT(DISTINCT CASE WHEN vod_id NOT LIKE '%:%' THEN vod_id END) AS twitch_stream_vods,
+					COUNT(DISTINCT CASE WHEN vod_id LIKE 'vkl:%' THEN vod_id END) AS vklive_stream_vods,
+					COUNT(DISTINCT CASE WHEN vod_id LIKE 'vk:%' THEN vod_id END) AS vkvideo_stream_vods,
+					COUNT(DISTINCT CASE WHEN vod_id LIKE 'rt:%' THEN vod_id END) AS rutube_stream_vods
 				FROM pack_streams
 			`),
 			safeAsk(`
@@ -96,6 +101,7 @@ export async function pullCommunityStats() {
 			`),
 			safeAsk(`SELECT COUNT(*) AS total FROM twitch_vods WHERE status = 'done'`),
 			safeAsk(`SELECT COUNT(*) AS total FROM youtube_videos WHERE status = 'done'`),
+			safeAsk(`SELECT COUNT(*) AS total FROM ext_videos WHERE status = 'done'`),
 			safeAsk(`SELECT COUNT(*) AS total FROM users`),
 			safeAsk(`SELECT COUNT(*) AS marks, COUNT(DISTINCT pack_key) AS packs FROM played`),
 			safeAsk(`SELECT COUNT(*) AS marks, COUNT(DISTINCT pack_key) AS packs FROM planned`),
@@ -134,8 +140,12 @@ export async function pullCommunityStats() {
 		pulledAt: Date.now(),
 		twitchVods: Number(vodsCountRow?.total ?? 0),
 		ytVideos: Number(ytCountRow?.total ?? 0),
+		extVideos: Number(extCountRow?.total ?? 0),
 		twitchStreamVods: Number(streamsRow?.twitch_stream_vods ?? 0),
 		ytStreamVideos: Number(streamsRow?.yt_stream_videos ?? 0),
+		vkliveStreamVods: Number(streamsRow?.vklive_stream_vods ?? 0),
+		vkvideoStreamVods: Number(streamsRow?.vkvideo_stream_vods ?? 0),
+		rutubeStreamVods: Number(streamsRow?.rutube_stream_vods ?? 0),
 		streamLinks: Number(streamsRow?.stream_links ?? 0),
 		streamedPacks: Number(streamsRow?.streamed_packs ?? 0),
 		streamChannels: Number(streamsRow?.stream_channels ?? 0),

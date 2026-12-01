@@ -485,7 +485,7 @@ function createUnionFind(size) {
 function syncPackSteamLinks() {
 	const steamRows = db.prepare(`
 		SELECT ps.package_id, ps.target_package_id, ps.is_primary, ps.state,
-			ps.subscriptions, ps.updated_at, p.status, p.copy_of
+			ps.subscriptions, ps.created_at, ps.updated_at, p.status, p.copy_of
 		FROM pack_steam ps
 		JOIN packages p ON p.id = ps.package_id
 		ORDER BY ps.package_id
@@ -513,7 +513,7 @@ function syncPackSteamLinks() {
 
 	for (const [target, list] of byTargetOk) {
 		// Если сама целевая карточка — Steam-пак, главной остаётся её собственная запись;
-		// иначе (ВК-пак со Steam-зеркалами) выбираем зеркало с максимумом подписок
+		// иначе (ВК-пак со Steam-зеркалами) выбираем самое раннее зеркало по created_at
 		const own = list.find(r => r.package_id === target);
 
 		if (own) {
@@ -521,8 +521,9 @@ function syncPackSteamLinks() {
 		} else {
 			const best = list
 				.slice()
-				.sort((a, b) => (b.subscriptions - a.subscriptions)
-					|| ((b.updated_at ?? 0) - (a.updated_at ?? 0))
+				.sort((a, b) => ((a.created_at > 0 ? 0 : 1) - (b.created_at > 0 ? 0 : 1))
+					|| ((a.created_at ?? 0) - (b.created_at ?? 0))
+					|| (b.subscriptions - a.subscriptions)
 					|| (a.package_id - b.package_id))[0];
 			primaryForTarget.set(target, best.package_id);
 		}

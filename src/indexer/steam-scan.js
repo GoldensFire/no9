@@ -97,7 +97,7 @@ const promoteOtherPrimary = db.prepare(`
 	WHERE package_id = (
 		SELECT package_id FROM pack_steam
 		WHERE target_package_id = ? AND state = 'ok' AND package_id <> ?
-		ORDER BY subscriptions DESC, updated_at DESC, package_id ASC
+		ORDER BY (CASE WHEN created_at > 0 THEN 0 ELSE 1 END) ASC, created_at ASC, subscriptions DESC, package_id ASC
 		LIMIT 1
 	)
 `);

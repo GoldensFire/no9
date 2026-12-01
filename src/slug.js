@@ -163,6 +163,29 @@ export const authorPath = (slug, page = 1) => (page > 1
 	: `/author/${slug}`);
 
 /**
+ * Кусок адреса страницы посетителя без своих паков: 51 → «id51».
+ *
+ * Все профили людей на сайте живут по единому пути /author/<slug>: у авторов
+ * там стоит их ник (/author/xcmotpitel), у обычных игроков — постоянный номер
+ * учётной записи (/author/id51), который не ломается при смене ника в Discord
+ * или Steam. Как только игрок выкладывает паки и подтверждает авторство,
+ * /author/id51 перенаправляет на его настоящий /author/<slug>.
+ */
+export const userAuthorSlug = userId => `id${Math.trunc(Number(userId))}`;
+
+/** Номер пользователя из куска адреса вида «id51», или null. */
+export function userIdFromAuthorSlug(slug) {
+	const found = /^id(\d+)$/.exec(String(slug ?? ''));
+
+	if (!found) {
+		return null;
+	}
+
+	const id = parseInt(found[1], 10);
+	return Number.isFinite(id) && id > 0 ? id : null;
+}
+
+/**
  * Кусок адреса после /author/. Сам по себе он ничего не открывает: по нему надо
  * найти имя автора, а перечень имён со своими страницами знает только сервер
  * (см. authors в prebuilt.json).
