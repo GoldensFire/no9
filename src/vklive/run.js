@@ -228,6 +228,7 @@ export async function run(o = options()) {
 
 				let stoppedReason = null;
 				let consecutiveD1Errors = 0;
+				const processedTgIds = new Set();
 				const queue = Number.isFinite(o.limit) ? items.slice(0, o.limit) : items;
 
 				for (let idx = 0; idx < queue.length; idx++) {
@@ -269,7 +270,8 @@ export async function run(o = options()) {
 							if (gone) {
 								res = { status: 'gone', frames: 0, signs: 0, planKey: HLS_PLAN_KEY, error: 'запись удалена', packs: [], near: [], names: [], inside: [] };
 							} else if (restricted) {
-								res = { status: 'restricted', frames: 0, signs: 0, planKey: HLS_PLAN_KEY, error: 'запись закрыта (hasAccess=false)', packs: [], near: [], names: [], inside: [] };
+								const reason = v.denyReason ? ` (${v.denyReason})` : '';
+								res = { status: 'restricted', frames: 0, signs: 0, planKey: HLS_PLAN_KEY, error: `запись закрыта${reason}`, packs: [], near: [], names: [], inside: [] };
 							} else if (!hlsUrl) {
 								res = { status: 'error', frames: 0, signs: 0, planKey: HLS_PLAN_KEY, error: 'в ответе нет ondemand_hls', packs: [], near: [], names: [], inside: [] };
 							} else {
@@ -316,6 +318,7 @@ export async function run(o = options()) {
 								planKey: res.planKey,
 								error: res.error,
 							}]);
+							processedTgIds.add(v.id);
 							consecutiveD1Errors = 0;
 						} catch (d1Err) {
 							consecutiveD1Errors++;
@@ -328,6 +331,10 @@ export async function run(o = options()) {
 							}
 						}
 					}
+				}
+
+				if (useD1 && processedTgIds.size > 0 && tgQueue.length > 0) {
+					await pruneTelegramQueue(PLATFORM, processedTgIds).catch(() => {});
 				}
 
 				writeSummary(markdown({

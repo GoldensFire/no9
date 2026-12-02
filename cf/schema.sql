@@ -771,6 +771,7 @@ CREATE TABLE IF NOT EXISTS pack_streams (
 );
 
 CREATE INDEX IF NOT EXISTS ix_pack_streams_pack ON pack_streams (pack_key, alive, played_at);
+CREATE INDEX IF NOT EXISTS ix_pack_streams_alive_played ON pack_streams (alive, played_at DESC, vod_id);
 
 -- Каналы, замеченные в живой категории SIGame и RU Just Chatting (по заголовку/тегам)
 -- поллером Worker'а (см. cf/src/twitch-live.js, расписание */10 * * * *). Ловит даже мелкие

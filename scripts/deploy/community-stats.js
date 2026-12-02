@@ -124,7 +124,7 @@ export async function pullCommunityStats() {
 			safeAsk(`
 				SELECT p.primary_topic AS topic, COUNT(*) AS cnt
 				FROM pack_streams s
-				JOIN packages p ON p.id = CAST(s.pack_key AS INTEGER)
+				CROSS JOIN packages p ON p.id = CAST(s.pack_key AS INTEGER)
 				WHERE p.status = 'ok' AND p.primary_topic IS NOT NULL AND p.primary_topic <> 'unknown'
 				GROUP BY p.primary_topic
 				ORDER BY cnt DESC

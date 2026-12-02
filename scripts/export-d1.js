@@ -371,7 +371,10 @@ function main() {
 	};
 	const tableHash = digest(TABLES.map(baseTableSql).join('\n'));
 	const indexes = TABLES.flatMap(table => schemas[table].indexes);
-	const indexHash = digest(indexes.map(index => index.sql).join('\n'));
+	// Нормализуем пробелы в определениях индексов, чтобы разница форматирования
+	// между локальной SQLite и GitHub Actions не вызывала лишних перестроек индексов в D1.
+	const normalizeSql = sql => String(sql ?? '').replace(/\s+/g, ' ').trim();
+	const indexHash = digest(indexes.map(index => normalizeSql(index.sql)).join('\n'));
 	// Ключ 'tables' новый: под старыми правилами тот же отпечаток лежал в 'schema'
 	// и считался вместе с указателями, то есть с нынешним не сравним никак.
 	// Пустое значение здесь читается как «неизвестно» и полной выкладки не требует —
@@ -595,6 +598,8 @@ function main() {
 	// заодно те, которых у нас больше нет. Строк это не читает и не пишет:
 	// указатель считается из таблицы, а таблица наверху и так уже лежит.
 	// Пока набор тот же — не трогаем ничего.
+	const indexesChanged = whole || knownIndexes === null || knownIndexes !== indexHash;
+
 	if (knownIndexes !== null && knownIndexes !== indexHash && !whole) {
 		const known = nameList(db.prepare(`SELECT value FROM d1_meta WHERE key = 'index_names'`).get()?.value);
 		const gone = known.filter(name => !indexes.some(index => index.name === name));
@@ -606,8 +611,10 @@ function main() {
 		report.push(`  указатели: перекладываются заново (${indexes.length}), сносится лишних ${gone.length}`);
 	}
 
-	for (const index of indexes) {
-		writer.write(`${ifMissing(index.sql)};\n`);
+	if (indexesChanged) {
+		for (const index of indexes) {
+			writer.write(`${ifMissing(index.sql)};\n`);
+		}
 	}
 
 	writer.flush();

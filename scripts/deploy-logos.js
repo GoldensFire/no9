@@ -149,13 +149,18 @@ const sitePath = path.join(root, 'cf', 'public');
  * (scripts/build-web.js), и держать две половины одного правила в согласии
  * было некому. Теперь обе едут отсюда.
  */
+/**
+ * Обложки версионированы (?v=4 в src/logo.js), а на отсутствующую обложку
+ * cf/logos/src/index.js отвечает честным 404 с Cache-Control: no-store —
+ * поэтому найденные файлы можно безопасно кэшировать на год с immutable.
+ */
 const HEADERS = `# Собрано scripts/deploy-logos.js
 
 /logos/thumb/*
-  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+  Cache-Control: public, max-age=31536000, immutable
 
 /logos/preview/*
-  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
+  Cache-Control: public, max-age=31536000, immutable
 `;
 
 /** Сколько раз спросить сайт про обложку и сколько ждать между попытками, с. */

@@ -117,6 +117,7 @@ export function normalizeRecord(rec, fallbackBlogUrl = '') {
 	const views = rec.count?.views != null && Number.isFinite(Number(rec.count.views))
 		? Number(rec.count.views)
 		: null;
+	const viewAllowed = rec.accessRestrictions?.view?.allowed !== false;
 	return {
 		vodId: `vkl:${blogUrl}/${recordId}`,
 		id: `${blogUrl}/${recordId}`,
@@ -129,11 +130,12 @@ export function normalizeRecord(rec, fallbackBlogUrl = '') {
 		length: Math.round(Number(rec.duration || 0)),
 		views,
 		category: String(rec.category?.title || '').trim(),
-		hasAccess: rec.hasAccess !== false,
+		hasAccess: rec.hasAccess !== false && viewAllowed,
 		isHidden: Boolean(rec.isHidden),
+		denyReason: String(rec.accessRestrictions?.view?.denyReason || ''),
 		processState: String(rec.processState || ''),
 		embedUrl,
-		embeddable: true,
+		embeddable: rec.hasAccess !== false && viewAllowed && !rec.isHidden,
 	};
 }
 
@@ -242,7 +244,7 @@ export async function getRecordDetails(blogUrl, recordId) {
 	}
 	const raw = json.data.record;
 	const record = normalizeRecord(raw, blogUrl);
-	if (raw.hasAccess === false || raw.isHidden === true) {
+	if (raw.hasAccess === false || raw.isHidden === true || raw.accessRestrictions?.view?.allowed === false) {
 		return { gone: false, restricted: true, record, hlsUrl: null };
 	}
 	const playerUrls = raw.data?.[0]?.playerUrls || [];

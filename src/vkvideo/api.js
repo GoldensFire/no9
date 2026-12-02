@@ -138,14 +138,42 @@ function buildOwnersMap(resp) {
 }
 
 /**
+ * Определить внешнюю платформу (YouTube, Rutube и т. д.): в VK API v5.236 поле
+ * `v.platform` часто не приходит, а признак внешней вставки лежит в `files.external`
+ * или в чужом домене `v.player`.
+ */
+function detectExternalPlatform(v) {
+	const raw = String(v.platform || '').trim();
+	if (raw) return raw;
+	const candidate = v.files?.external || v.player || '';
+	if (!candidate) return '';
+	try {
+		const host = new URL(String(candidate)).hostname.toLowerCase().replace(/^(?:www\.|m\.)/, '');
+		if (host && host !== 'vk.com' && host !== 'vk.ru' && host !== 'vkvideo.ru'
+			&& !host.endsWith('.vk.com') && !host.endsWith('.vkvideo.ru')) {
+			if (host === 'youtu.be' || host.endsWith('youtube.com')) return 'YouTube';
+			if (host.endsWith('rutube.ru')) return 'Rutube';
+			if (host.endsWith('twitch.tv')) return 'Twitch';
+			return host;
+		}
+	} catch {
+		// игнорируем кривой URL
+	}
+	return v.files?.external ? 'external' : '';
+}
+
+/**
  * Привести player URL к каноничному виду на домене vkvideo.ru с сохранением hash
  * (VK API иногда отдаёт vk.com/video_ext.php?...&__ref=vk.mvk — нормализуем хост
  * в vkvideo.ru, чтобы укладываться в CSP frame-src без добавления vk.com).
+ * Для внешних плееров (youtube.com и др.) возвращаем null.
  */
 export function normalizeEmbedUrl(playerUrl, ownerId, videoId) {
 	if (!playerUrl) return null;
 	try {
 		const u = new URL(String(playerUrl));
+		const host = u.hostname.toLowerCase().replace(/^(?:www\.|m\.)/, '');
+		if (host !== 'vk.com' && host !== 'vk.ru' && host !== 'vkvideo.ru') return null;
 		const oid = u.searchParams.get('oid') || String(ownerId);
 		const id = u.searchParams.get('id') || String(videoId);
 		const hash = u.searchParams.get('hash') || '';
@@ -165,7 +193,7 @@ export function normalizeVkVideo(v, owners = new Map()) {
 	const videoId = Number(v.id);
 	if (!Number.isFinite(ownerId) || !Number.isFinite(videoId)) return null;
 	const rawId = `${ownerId}_${videoId}`;
-	const platform = String(v.platform || '').trim();
+	const platform = detectExternalPlatform(v);
 	const isLive = Boolean(
 		v.live
 		|| v.upcoming
@@ -174,9 +202,10 @@ export function normalizeVkVideo(v, owners = new Map()) {
 	);
 	const dateSec = Number(v.date || v.adding_date || 0);
 	const publishedAt = dateSec > 1e12 ? dateSec : (dateSec > 0 ? dateSec * 1000 : 0);
-	const embedUrl = normalizeEmbedUrl(v.player, ownerId, videoId);
-	const hlsUrl = v.files?.hls || v.files?.hls_fmp4 || null;
+	const embedUrl = platform ? null : normalizeEmbedUrl(v.player, ownerId, videoId);
+	const hlsUrl = v.files?.hls || v.files?.hls_ondemand || v.files?.hls_fmp4 || null;
 	const views = v.views != null && Number.isFinite(Number(v.views)) ? Number(v.views) : null;
+	const restricted = Boolean(v.restriction || v.is_private || v.content_restricted);
 	return {
 		vodId: `vk:${rawId}`,
 		id: rawId,
@@ -193,8 +222,8 @@ export function normalizeVkVideo(v, owners = new Map()) {
 		isLive,
 		hlsUrl,
 		embedUrl,
-		embeddable: Boolean(embedUrl && !v.is_private && !v.restriction),
-		restricted: Boolean(v.restriction || v.is_private),
+		embeddable: Boolean(embedUrl && !restricted),
+		restricted,
 	};
 }
 

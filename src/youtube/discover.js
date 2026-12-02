@@ -389,14 +389,17 @@ export async function discover({
 	await Promise.all(Array.from({ length: Math.min(CHANNEL_CONCURRENCY, channelPool.length) }, channelWorker));
 
 	// 2.5 Прямые ссылки из Telegram-моста (ловит unlisted-ролики и архивы из постов стримеров)
+	const tgRefIds = new Set();
 	const tgHintIds = new Set();
 	for (const ref of extraRefs) {
 		const id = String(ref?.id || '').trim();
 		if (!/^[A-Za-z0-9_-]{11}$/.test(id)) continue;
+		tgRefIds.add(id);
 		addCandidate(id, ref.source || 'telegram');
 		if (ref.sigameHint) tgHintIds.add(id);
 	}
 
+	const prunedExtraIds = [];
 	const skipped = {
 		seen: 0,
 		failed: 0,
@@ -437,13 +440,15 @@ export async function discover({
 		}
 		const p = entry.preview;
 		if (p) {
-			if (channelCutoff > 0 && p.publishedAt > 0 && p.publishedAt < channelCutoff) {
+			const fromTelegram = tgRefIds.has(id);
+			if (!fromTelegram && channelCutoff > 0 && p.publishedAt > 0 && p.publishedAt < channelCutoff) {
 				skipped.old++;
 				continue;
 			}
-			const pre = shouldSkipPreview(p, { requireTitleMatch: true });
+			const pre = shouldSkipPreview(p, { requireTitleMatch: !tgHintIds.has(id) });
 			if (pre.skip) {
 				noteSkipReason(pre.reason);
+				if (fromTelegram && pre.reason !== 'прямой эфир / анонс') prunedExtraIds.push(id);
 				continue;
 			}
 		}
@@ -490,6 +495,9 @@ export async function discover({
 	}
 	stats.videosFetched = videos.size;
 	skipped.missing = missing.length;
+	for (const id of missing) {
+		if (tgRefIds.has(id)) prunedExtraIds.push(id);
+	}
 	if (botChecked > 0) {
 		const hint = isDataQuotaHit()
 			? 'суточная квота YouTube Data API v3 исчерпана — до следующего сброса используются превью'
@@ -510,6 +518,7 @@ export async function discover({
 		const check = shouldSkipVideo(v, { requireTitleMatch: !tgHintIds.has(id) });
 		if (check.skip) {
 			noteSkipReason(check.reason);
+			if (fromTelegram && check.reason !== 'прямой эфир / анонс') prunedExtraIds.push(id);
 			continue;
 		}
 		todo.push({ video: v, source: srcs.join('+') });
@@ -561,5 +570,5 @@ export async function discover({
 
 	scored.sort((a, b) => b.tier - a.tier || b.rate - a.rate || b.pub - a.pub);
 
-	return { todo: scored.map(s => s.item), stats, skipped, checkedChannelIds };
+	return { todo: scored.map(s => s.item), stats, skipped, checkedChannelIds, prunedExtraIds };
 }

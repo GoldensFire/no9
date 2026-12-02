@@ -233,7 +233,9 @@ export async function run(o = options()) {
 					await markChannelsChecked(discovery.checkedChannelIds);
 				}
 				if (useD1 && tgQueue.length) {
-					await pruneTelegramQueue('youtube', new Set(known.keys()));
+					const prune = new Set(known.keys());
+					for (const id of discovery.prunedExtraIds || []) prune.add(id);
+					await pruneTelegramQueue('youtube', prune);
 				}
 			}
 
@@ -262,6 +264,7 @@ export async function run(o = options()) {
 			let consecutiveSystemic = 0;
 			let consecutiveExtractor = 0;
 			let consecutiveD1Errors = 0;
+			const processedTgIds = new Set();
 			const MAX_CONSECUTIVE_SYSTEMIC = 5;
 			const MAX_CONSECUTIVE_EXTRACTOR = 3;
 			const MAX_CONSECUTIVE_D1 = 3;
@@ -414,6 +417,7 @@ export async function run(o = options()) {
 							planKey: res.planKey,
 							error: res.error,
 						}]);
+						processedTgIds.add(v.id);
 						consecutiveD1Errors = 0;
 					} catch (d1Err) {
 						consecutiveD1Errors++;
@@ -427,6 +431,10 @@ export async function run(o = options()) {
 						}
 					}
 				}
+			}
+
+			if (useD1 && processedTgIds.size > 0 && tgQueue.length > 0) {
+				await pruneTelegramQueue('youtube', processedTgIds).catch(() => {});
 			}
 
 			// 3. Итог волны

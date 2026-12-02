@@ -25,11 +25,11 @@ on:
         type: boolean
         default: false
       days:
-        description: 'Горизонт поиска в днях. Пусто — 30 (при backfill — без порога).'
+        description: 'Горизонт поиска в днях. Пусто — 14 (при backfill — без порога).'
         required: false
         default: ''
       limit:
-        description: 'Максимум видео за запуск. Пусто — 80 (при backfill — 500).'
+        description: 'Максимум видео за запуск. Пусто — 80 (при backfill — 1000).'
         required: false
         default: ''
       rescan:
@@ -116,3 +116,5 @@ jobs:
         with:
           name: vkvideo
           path: ${{ runner.temp }}/vkvideo.json
+          retention-days: 14
+          if-no-files-found: ignore

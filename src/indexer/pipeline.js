@@ -8,7 +8,7 @@
 
 import { db } from '../db.js';
 import { DeadLinkError, openRemoteZip, StaleLinkError } from '../zip.js';
-import { hasVkApi, refreshDocumentUrl } from '../vkapi.js';
+import { hasVkUserToken, refreshDocumentUrl } from '../vkapi.js';
 import { isSteamTransientError, openSteamPack, SteamGoneError } from '../steam/session.js';
 import { limit, outOfTime } from './options.js';
 import { track } from './progress.js';
@@ -126,9 +126,15 @@ export async function drain({ step, jobs, take, work, group = null, stop = () =>
  * сервер (см. StaleLinkError в src/zip.js).
  */
 function isNetworkGlitch(error) {
+	if (error?.cached) {
+		return false;
+	}
+
 	return error instanceof StaleLinkError
 		|| isSteamTransientError(error)
-		|| /terminated|fetch failed|ECONNRESET|ETIMEDOUT|socket hang up/i.test(error.message);
+		|| error?.name === 'TimeoutError'
+		|| /terminated|fetch failed|ECONNRESET|ETIMEDOUT|socket hang up|timed out|aborted due to timeout/i
+			.test(String(error?.message ?? ''));
 }
 
 export async function retryNetwork(action, attempts = 3) {
@@ -160,25 +166,58 @@ export async function retryNetwork(action, attempts = 3) {
  * ссылку дадут, и по ней всё откроется. Различать их снаружи нельзя: с виду
  * это одна и та же страница ошибки (см. StaleLinkError в src/zip.js).
  */
+// Память одного прогона о паках, чей шард хранилища ВК (psv4.userapi.com)
+// устойчиво отдаёт 502/504: после двух попыток не мучаем тот же битый файл
+// заново в 4–5 соседних шагах подряд (formats, durations, prints, plagdetails).
+const vkStaleHits = new Map();
+const VK_STALE_LIMIT = 2;
+
 export async function withFreshUrl(row, action) {
+	const prev = row?.id ? vkStaleHits.get(row.id) : null;
+
+	if (prev && prev.hits >= VK_STALE_LIMIT) {
+		throw Object.assign(new StaleLinkError(prev.status), { cached: true });
+	}
+
 	try {
-		return await action(row.url);
+		const result = await action(row.url);
+
+		if (row?.id) {
+			vkStaleHits.delete(row.id);
+		}
+
+		return result;
 	} catch (error) {
 		const refreshable = error instanceof DeadLinkError || error instanceof StaleLinkError;
 
-		if (!refreshable || !hasVkApi()) {
-			throw error;
+		// docs.getById работает только с пользовательским ключом (с сервисным
+		// всегда отвечает VK API 28 — лишний сетевой поход на каждый 502/504)
+		if (refreshable && hasVkUserToken()) {
+			const fresh = await refreshDocumentUrl(row.source_key).catch(() => null);
+
+			if (fresh && fresh !== row.url) {
+				updateUrl.run(fresh, row.id);
+				row.url = fresh;
+				const result = await action(fresh);
+
+				if (row?.id) {
+					vkStaleHits.delete(row.id);
+				}
+
+				return result;
+			}
 		}
 
-		const fresh = await refreshDocumentUrl(row.source_key).catch(() => null);
+		if (error instanceof StaleLinkError && row?.id) {
+			const hits = (vkStaleHits.get(row.id)?.hits ?? 0) + 1;
+			vkStaleHits.set(row.id, { hits, status: error.status });
 
-		if (!fresh || fresh === row.url) {
-			throw error;
+			if (hits >= VK_STALE_LIMIT) {
+				error.cached = true;
+			}
 		}
 
-		updateUrl.run(fresh, row.id);
-		row.url = fresh;
-		return action(fresh);
+		throw error;
 	}
 }
 

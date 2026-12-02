@@ -263,6 +263,7 @@ export async function fetchRanges(url, ranges) {
 async function fetchTail(url, length) {
 	const response = await fetch(url, {
 		headers: { 'User-Agent': config.userAgent, Range: `bytes=-${length}` },
+		signal: AbortSignal.timeout(config.rangeTimeout),
 	});
 
 	if (serverHiccup(response.status)) {
@@ -278,6 +279,7 @@ async function fetchTail(url, length) {
 	}
 
 	const buffer = Buffer.from(await response.arrayBuffer());
+	const finalUrl = response.url || url;
 	const contentRange = response.headers.get('content-range');
 	const match = contentRange ? /\/(\d+)\s*$/.exec(contentRange) : null;
 
@@ -286,19 +288,20 @@ async function fetchTail(url, length) {
 		const totalSize = Number(match[1]);
 
 		if (Number.isFinite(totalSize) && totalSize >= buffer.length) {
-			return { buffer, totalSize, tailStart: totalSize - buffer.length };
+			return { buffer, totalSize, tailStart: totalSize - buffer.length, finalUrl };
 		}
 	}
 
 	// Диапазон не поняли и прислали файл целиком. Лишний трафик, но искать
 	// оглавление в нём можно там же, где и в хвосте, — просто хвост тут весь файл.
-	return { buffer, totalSize: buffer.length, tailStart: 0 };
+	return { buffer, totalSize: buffer.length, tailStart: 0, finalUrl };
 }
 
 /** Возвращает размер файла, не скачивая его. */
 export async function getRemoteSize(url) {
 	const response = await fetch(url, {
 		headers: { 'User-Agent': config.userAgent, Range: 'bytes=0-0' },
+		signal: AbortSignal.timeout(config.rangeTimeout),
 	});
 
 	if (serverHiccup(response.status)) {
@@ -658,10 +661,45 @@ export async function openZip(source) {
  * @param {string} url ссылка на архив
  */
 export function openRemoteZip(url) {
+	// После первого чтения хвоста запоминаем конечный адрес хранилища
+	// (psv4.userapi.com после 302 с vk.com/doc…): последующие range-запросы
+	// идут напрямую, без лишнего редиректа и случайных 404 на входе ВК.
+	let directUrl = url;
+
+	const readRange = async (from, to) => {
+		try {
+			return await fetchRange(directUrl, from, to);
+		} catch (error) {
+			// Хвост архива только что открылся, значит файл живой: одиночный 404
+			// на чтении диапазона — сбой кэша/редиректа ВК, повторяем по исходной ссылке.
+			const transient404 = /HTTP 404\b/.test(error.message);
+
+			if (directUrl !== url || transient404) {
+				directUrl = url;
+
+				if (transient404) {
+					await new Promise(resolve => setTimeout(resolve, 500));
+				}
+
+				return fetchRange(url, from, to);
+			}
+
+			throw error;
+		}
+	};
+
 	return openZip({
-		readTail: length => fetchTail(url, length),
-		readRange: (from, to) => fetchRange(url, from, to),
-		readRanges: ranges => fetchRanges(url, ranges),
+		readTail: async length => {
+			const tail = await fetchTail(url, length);
+
+			if (tail.finalUrl) {
+				directUrl = tail.finalUrl;
+			}
+
+			return tail;
+		},
+		readRange,
+		readRanges: ranges => fetchRanges(directUrl, ranges),
 	});
 }
 

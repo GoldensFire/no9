@@ -51,6 +51,7 @@ const SCHEMA = [
 		PRIMARY KEY (vod_id, pack_key)
 	)`,
 	'CREATE INDEX IF NOT EXISTS ix_pack_streams_pack ON pack_streams (pack_key, alive, played_at)',
+	'CREATE INDEX IF NOT EXISTS ix_pack_streams_alive_played ON pack_streams (alive, played_at DESC, vod_id)',
 	`CREATE TABLE IF NOT EXISTS twitch_seen_channels (
 		channel TEXT PRIMARY KEY,
 		seen_at INTEGER NOT NULL

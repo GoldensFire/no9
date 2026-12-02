@@ -25,9 +25,11 @@ function accountPath(value) {
 	}
 }
 
+const SKIP_STATUS = new Set(['gone', 'dead', 'junk']);
+
 /** Привести адреса к числовым: после первого прохода сети обычно не нужно. */
 export async function normalizeVkAccounts() {
-	const rows = db.prepare(`SELECT id, vk_author_url, vk_topic, vk_comment FROM packages
+	const rows = db.prepare(`SELECT id, status, vk_author_url, vk_topic, vk_comment FROM packages
 		WHERE TRIM(COALESCE(vk_author_url, '')) <> '' ORDER BY vk_comment, id`).all();
 	const write = db.prepare('UPDATE packages SET vk_author_url = ? WHERE id = ? AND vk_author_url = ?');
 	const topics = new Map();
@@ -50,6 +52,12 @@ export async function normalizeVkAccounts() {
 				changed += write.run(url, row.id, row.vk_author_url).changes;
 			}
 
+			continue;
+		}
+
+		// Удалённые и мёртвые паки на сайте не показываются, а их комментарии
+		// в ВК часто уже стерты — дергать API на каждом ежечасном обходе незачем.
+		if (SKIP_STATUS.has(row.status)) {
 			continue;
 		}
 
@@ -99,9 +107,19 @@ export async function normalizeVkAccounts() {
 				response = await callVk('board.getComments', {
 					group_id: topic.groupId, topic_id: topic.topicId,
 					start_comment_id: anchor, count: 100, sort: 'asc',
-				});
+				}, 1, 2);
 			} catch (error) {
 				say('vk', `отправитель сообщения ${topic.topicId}/${anchor} не подтверждён: ${error.message}`);
+
+				// Если ВК стабильно отвечает 10 (Internal server error) на start_comment_id,
+				// не долбим остальные сообщения этой же темы подряд
+				if (/VK API 10\b/.test(error.message)) {
+					for (const packs of waiting.values()) {
+						unresolved += packs.length;
+					}
+					waiting.clear();
+					break;
+				}
 			}
 
 			for (const comment of response?.items ?? []) {

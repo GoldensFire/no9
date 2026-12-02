@@ -93,6 +93,8 @@ export const COLUMNS = [
 	['users', 'steam_id', 'TEXT'],
 	// Очищенное описание пака из Мастерской Steam (без автошаблона SIGame, см. src/steam-description.js)
 	['pack_steam', 'description', 'TEXT'],
+	// Предвычисленная корзина игрового времени партии (under30..180plus или '' при выбросе, см. src/buckets.js)
+	['pack_duration', 'bucket', 'TEXT'],
 ];
 
 /**

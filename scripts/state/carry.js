@@ -360,7 +360,9 @@ function carryPacks(from, into) {
 		let nextFreeId = Math.max(maxMain, maxSrc) + 1;
 
 		const keepNumber = db.prepare(`INSERT INTO main.packages (${quoted(packColumns)}) VALUES (${holes(packColumns)})`);
-		const numberTaken = db.prepare('SELECT id, source_key, name FROM main.packages WHERE id = ?');
+		const numberTaken = db.prepare('SELECT id, source_key, name, vk_topic, vk_comment FROM main.packages WHERE id = ?');
+		const srcHasKey = db.prepare('SELECT 1 AS yes FROM src.packages WHERE source_key = ?');
+		const normTopic = url => (url ? String(url).replace(/^https?:\/\/(?:m\.)?vk\.(?:com|ru)\//, 'https://vk.ru/') : '');
 		const movePackId = db.prepare('UPDATE main.packages SET id = ? WHERE id = ?');
 		const moveCopyOf = hasCopyOf ? db.prepare('UPDATE main.packages SET copy_of = ? WHERE copy_of = ?') : null;
 		const hasSteamTarget = hasTable('main', 'pack_steam')
@@ -432,6 +434,18 @@ function carryPacks(from, into) {
 		for (const row of strangers) {
 			const occupant = numberTaken.get(row.id);
 			let id = row.id;
+
+			// Файл в существующем сообщении обсуждения подменили на месте
+			// (rebindDocument в src/indexer/vk-scan.js сохраняет id, меняя source_key).
+			// При слиянии со старшей/младшей базой вторая версия того же пака
+			// выглядит как «чужой source_key на занятом id» — клонировать её
+			// под новым номером нельзя, иначе в базе появятся два пака на один пост.
+			if (occupant && row.vk_topic && row.vk_comment
+				&& normTopic(occupant.vk_topic) === normTopic(row.vk_topic)
+				&& occupant.vk_comment === row.vk_comment
+				&& !srcHasKey.get(occupant.source_key)) {
+				continue;
+			}
 
 			if (!occupant) {
 				keepNumber.run(...packColumns.map(column => row[column]));

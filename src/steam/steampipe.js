@@ -352,7 +352,7 @@ function serverOrigin(server) {
 
 async function fetchFromCdn(servers, urlPath, { timeoutMs = 20000 } = {}) {
 	let lastError = null;
-	const attempts = Math.min(3, servers.length);
+	const attempts = Math.min(5, servers.length);
 
 	for (let i = 0; i < attempts; i++) {
 		const server = servers[i];
@@ -367,9 +367,14 @@ async function fetchFromCdn(servers, urlPath, { timeoutMs = 20000 } = {}) {
 
 			lastError = new Error(`CDN ${server.host} ответил HTTP ${res.status} на ${urlPath}`);
 
-			// 401/403/404 не починятся сменой CDN, если это не временный 5xx/429
-			if (res.status < 500 && res.status !== 429) {
+			// 401/403 (неверный MRC/доступ) сменой CDN не чинятся; а вот 404 на одном
+			// кэш-узле SteamCache нередко отдаётся другим CDN-сервером, как и 5xx/429.
+			if (res.status === 401 || res.status === 403) {
 				break;
+			}
+
+			if ((res.status >= 500 || res.status === 429) && i + 1 < attempts) {
+				await new Promise(resolve => setTimeout(resolve, 400 * (i + 1)));
 			}
 		} catch (error) {
 			lastError = error;

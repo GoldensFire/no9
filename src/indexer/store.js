@@ -9,7 +9,7 @@
 // десятки тысяч раз.
 
 import { LANGUAGE_NAMES, TOPICS_VERSION } from '../config.js';
-import { db, jsonOrDefault } from '../db.js';
+import { db, jsonOrDefault, refreshDurationBuckets } from '../db.js';
 import { languageByThemes } from '../language.js';
 import { countPrints, encodePrints, PRINTS_VERSION } from '../plagiarism.js';
 
@@ -396,6 +396,7 @@ const updatePackDuration = db.prepare(`
 export function storePackDuration(packageId, seconds, breakdown = null) {
 	const json = breakdown ? JSON.stringify(breakdown) : null;
 	updatePackDuration.run(packageId, seconds, json, Date.now());
+	refreshDurationBuckets(packageId);
 }
 
 const updateFormats = db.prepare(`

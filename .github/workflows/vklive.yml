@@ -116,3 +116,5 @@ jobs:
         with:
           name: vklive
           path: ${{ runner.temp }}/vklive.json
+          retention-days: 14
+          if-no-files-found: ignore

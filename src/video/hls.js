@@ -135,10 +135,17 @@ async function fetchText(url, headers, tries = 3) {
 
 async function fetchBytes(url, headers, range = 0, tries = 3) {
 	const baseHeaders = { 'User-Agent': DEFAULT_UA, ...headers };
-	const reqHeaders = range > 0 ? { ...baseHeaders, Range: `bytes=0-${range - 1}` } : baseHeaders;
+	let useRange = range;
 	for (let i = 1; ; i++) {
+		const reqHeaders = useRange > 0 ? { ...baseHeaders, Range: `bytes=0-${useRange - 1}` } : baseHeaders;
 		try {
 			const r = await fetch(url, { headers: reqHeaders, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+			// Часть CDN (okcdn.ru) на коротких/краевых сегментах отвечает 416 или 500
+			// на заголовок Range — на повторе догружаем сегмент целиком без Range.
+			if (useRange > 0 && (r.status === 416 || (r.status >= 500 && i >= tries - 1))) {
+				useRange = 0;
+				if (r.status === 416) continue;
+			}
 			if (r.status >= 500 || r.status === 429) throw new Error(`сегмент HTTP ${r.status}`);
 			if (!r.ok) {
 				throw Object.assign(new Error(`сегмент HTTP ${r.status}`), {

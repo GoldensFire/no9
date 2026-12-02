@@ -8,6 +8,7 @@ import {
 } from './keys.js';
 import { isObsceneName } from './obscene.js';
 import { AUTHOR_NAMES_TABLE_SQL } from './author-names.js';
+import { MAX_CONTENT_SEC, PLAY_DURATION_MIN_SQL, durationBucketCase } from './buckets.js';
 
 // Ключи пака и чтение его полей лежат в keys.js: тот файл ничего не знает
 // про node:sqlite, и его читает двойник сайта на Cloudflare Workers (см. cf/).
@@ -59,8 +60,6 @@ CREATE TABLE IF NOT EXISTS packages (
 	error TEXT,
 	indexed_at INTEGER
 );
-
-CREATE INDEX IF NOT EXISTS ix_packages_status ON packages (status);
 
 CREATE TABLE IF NOT EXISTS stats (
 	package_id INTEGER PRIMARY KEY REFERENCES packages (id) ON DELETE CASCADE,
@@ -179,7 +178,8 @@ CREATE TABLE IF NOT EXISTS pack_duration (
 	package_id INTEGER PRIMARY KEY REFERENCES packages (id) ON DELETE CASCADE,
 	duration INTEGER NOT NULL,
 	breakdown TEXT,
-	measured_at INTEGER NOT NULL
+	measured_at INTEGER NOT NULL,
+	bucket TEXT
 );
 
 /* Связка с Мастерской Steam (SIGame, AppID 3553500 — см. steam-workshop.md).
@@ -405,11 +405,15 @@ db.prepare(`
 // themes у stats), а не здесь
 const existingColumns = new Set(db.prepare(`PRAGMA table_info(packages)`).all().map(c => c.name));
 
-// Дозаливка breakdown в существующую таблицу pack_duration (см. src/pack-duration.js)
+// Дозаливка breakdown и bucket в существующую таблицу pack_duration (см. src/pack-duration.js и src/buckets.js)
 const durationColumns = new Set(db.prepare(`PRAGMA table_info(pack_duration)`).all().map(c => c.name));
 
 if (!durationColumns.has('breakdown')) {
 	db.exec(`ALTER TABLE pack_duration ADD COLUMN breakdown TEXT`);
+}
+
+if (!durationColumns.has('bucket')) {
+	db.exec(`ALTER TABLE pack_duration ADD COLUMN bucket TEXT`);
 }
 
 // Дозаливка description (очищенное описание из Мастерской Steam) в существующую pack_steam
@@ -895,9 +899,12 @@ db.exec(AUTHOR_NAMES_TABLE_SQL);
 // означала бы обход всей таблицы на каждое сообщение обсуждения.
 db.exec('CREATE INDEX IF NOT EXISTS ix_packages_comment ON packages (vk_topic, vk_comment)');
 
-db.exec('CREATE INDEX IF NOT EXISTS ix_packages_topic ON packages (primary_topic)');
-db.exec('CREATE INDEX IF NOT EXISTS ix_packages_franchise ON packages (franchise_top)');
-db.exec('CREATE INDEX IF NOT EXISTS ix_packages_vk_ts ON packages (vk_ts)');
+// Одиночные указатели, перекрытые составными ix_packages_ok_*, сносятся:
+// они дублировали ведущие колонки и зря тратили записи при выгрузке в D1.
+db.exec('DROP INDEX IF EXISTS ix_packages_status');
+db.exec('DROP INDEX IF EXISTS ix_packages_topic');
+db.exec('DROP INDEX IF EXISTS ix_packages_franchise');
+db.exec('DROP INDEX IF EXISTS ix_packages_vk_ts');
 
 // Указатели «покрывающие»: в них лежит и то, по чему ищут (status), и то, что
 // при этом спрашивают. Разница не в поиске, а в том, что после него не нужно
@@ -965,9 +972,25 @@ db.exec('CREATE INDEX IF NOT EXISTS ix_packages_ok_vk_ts ON packages (status, vk
 db.exec('CREATE INDEX IF NOT EXISTS ix_packages_match_ok ON packages (match_key, status)');
 
 // Дополнительные типы паков — те, что целиком про один предмет (см. subjectPackShare).
-// Колонка слева считает их по всей базе, и обе колонки, по которым идёт отбор,
-// лежат прямо здесь: ответ собирается из указателя, не поднимая строк.
-db.exec('CREATE INDEX IF NOT EXISTS ix_packages_ok_subject ON packages (status, franchise_top, franchise_top_share)');
+// Колонка слева считает их по всей базе, а страницы /subjects/* сортируют по vk_ts DESC:
+// четвёртая колонка vk_ts DESC позволяет отвечать без сортировки и без обхода всей таблицы.
+{
+	const subjIndex = 'ix_packages_ok_subject';
+	const known = db.prepare(`SELECT sql FROM sqlite_master WHERE type = 'index' AND name = ?`).get(subjIndex)?.sql ?? '';
+
+	if (known && !known.includes('vk_ts')) {
+		db.exec(`DROP INDEX ${subjIndex}`);
+	}
+
+	db.exec(`CREATE INDEX IF NOT EXISTS ${subjIndex} ON packages (status, franchise_top, franchise_top_share, vk_ts DESC)`);
+}
+
+// Фильтр и счётчик музыкальных паков по доле музыки в topic_shares (см. shareOf(MUSIC_KEY)).
+// Выражение совпадает с shareOf('music'), поэтому SQLite использует указатель вместо обхода всей таблицы.
+db.exec(`CREATE INDEX IF NOT EXISTS ix_packages_ok_music ON packages (status, COALESCE(json_extract(topic_shares, '$.music'), -1), primary_topic)`);
+
+// Предвычисленные корзины длительности партии (см. src/buckets.js).
+db.exec('CREATE INDEX IF NOT EXISTS ix_pack_duration_bucket ON pack_duration (bucket, package_id)');
 
 // Ключ пака — не колонка, а выражение: номер оставшегося пака, то есть copy_of,
 // а нет его — свой собственный номер (см. PACK_KEY_SQL в keys.js). Так и задумано:
@@ -1304,3 +1327,44 @@ export function saveAuthors(packageId, authors) {
 
 	db.exec(`UPDATE stats SET level = ${levelCase} WHERE level IS NOT (${levelCase})`);
 }
+
+/**
+ * Пересчитать предвычисленную корзину длительности (pack_duration.bucket)
+ * для одного пака или для всех строк, где она ещё не проставлена.
+ * Хранит '' для выбросов/нулей и ключ корзины ('under30'..'180plus') для валидных.
+ */
+export function refreshDurationBuckets(packageId = null) {
+	const bucketExpr = `CASE
+		WHEN pd.duration IS NULL OR pd.duration <= 0 OR pd.duration > ${MAX_CONTENT_SEC} THEN ''
+		ELSE ${durationBucketCase(PLAY_DURATION_MIN_SQL)}
+	END`;
+
+	if (packageId !== null) {
+		db.prepare(`
+			UPDATE pack_duration
+			SET bucket = COALESCE((
+				SELECT ${bucketExpr}
+				FROM pack_duration pd
+				JOIN packages p ON p.id = pd.package_id
+				LEFT JOIN stats s ON s.package_id = p.id
+				WHERE pd.package_id = pack_duration.package_id
+			), '')
+			WHERE package_id = ?
+		`).run(packageId);
+		return;
+	}
+
+	db.exec(`
+		UPDATE pack_duration
+		SET bucket = COALESCE((
+			SELECT ${bucketExpr}
+			FROM pack_duration pd
+			JOIN packages p ON p.id = pd.package_id
+			LEFT JOIN stats s ON s.package_id = p.id
+			WHERE pd.package_id = pack_duration.package_id
+		), '')
+		WHERE bucket IS NULL
+	`);
+}
+
+refreshDurationBuckets();
