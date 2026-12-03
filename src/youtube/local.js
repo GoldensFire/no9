@@ -235,6 +235,9 @@ async function resolveStreamUrl(videoId, scanner) {
 			});
 			const url = String(stdout || '').trim().split(/\r?\n/).find(l => l.startsWith('http'));
 			if (!url) throw new Error('yt-dlp не вернул URL потока');
+			if (/[?&]noclen=1(?:&|$)/i.test(url) && /[?&]source=yt_live_broadcast(?:&|$)/i.test(url)) {
+				throw new Error('стрим ещё обрабатывается YouTube (post_live)');
+			}
 			return url;
 		} catch (err) {
 			const stderr = String(err.stderr || '').trim();

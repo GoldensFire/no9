@@ -19,6 +19,7 @@ import { COARSE, grid, merge, openings, STEP } from '../twitch/plan.js';
 import { inspectShowman, judgeHostBot, MINI_FILTER } from '../twitch/showman.js';
 import { collectHits, collectNames, judge } from '../twitch/verdict.js';
 import { parseChapterTimestamps } from '../youtube/plan.js';
+import { fetchMultiIp } from './http.js';
 
 const execFileAsync = promisify(execFile);
 
@@ -121,8 +122,8 @@ async function fetchText(url, headers, tries = 3) {
 	const reqHeaders = { 'User-Agent': DEFAULT_UA, ...headers };
 	for (let i = 1; ; i++) {
 		try {
-			const r = await fetch(url, { headers: reqHeaders, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
-			const text = await r.text();
+			const r = await fetchMultiIp(url, { headers: reqHeaders, timeoutMs: FETCH_TIMEOUT_MS });
+			const text = r.text();
 			if (r.status >= 500 || r.status === 429) throw new Error(`HTTP ${r.status}`);
 			if (!r.ok) throw Object.assign(new Error(`плейлист HTTP ${r.status}`), { final: true, status: r.status });
 			return { text, finalUrl: r.url || url };
@@ -139,7 +140,7 @@ async function fetchBytes(url, headers, range = 0, tries = 3) {
 	for (let i = 1; ; i++) {
 		const reqHeaders = useRange > 0 ? { ...baseHeaders, Range: `bytes=0-${useRange - 1}` } : baseHeaders;
 		try {
-			const r = await fetch(url, { headers: reqHeaders, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+			const r = await fetchMultiIp(url, { headers: reqHeaders, timeoutMs: FETCH_TIMEOUT_MS });
 			// Часть CDN (okcdn.ru) на коротких/краевых сегментах отвечает 416 или 500
 			// на заголовок Range — на повторе догружаем сегмент целиком без Range.
 			if (useRange > 0 && (r.status === 416 || (r.status >= 500 && i >= tries - 1))) {
@@ -153,7 +154,7 @@ async function fetchBytes(url, headers, range = 0, tries = 3) {
 					status: r.status,
 				});
 			}
-			return Buffer.from(await r.arrayBuffer());
+			return r.buffer();
 		} catch (e) {
 			if (e.final || i >= tries) throw e;
 			await sleep(1200 * i);
@@ -161,22 +162,29 @@ async function fetchBytes(url, headers, range = 0, tries = 3) {
 	}
 }
 
-/** Выбрать вариант плейлиста: предпочтительно 720p (или ближайший ≥ 480p и ≤ 1080p). */
-function pickVariant(variants) {
+/** Упорядочить варианты плейлиста по приоритету: 720p, затем ближайшие в 480–1080p (с сохранением зеркал CDN). */
+function rankVariants(variants) {
 	const video = variants.filter(v => {
 		if (!v.url) return false;
 		if (v.codecs && /^mp4a/i.test(v.codecs) && !/,/.test(v.codecs)) return false;
 		return true;
 	});
-	if (!video.length) return null;
-	const exact720 = video.find(v => v.height === 720);
-	if (exact720) return exact720;
-	const mid = video.filter(v => v.height >= 480 && v.height <= 1080)
-		.sort((a, b) => Math.abs(a.height - 720) - Math.abs(b.height - 720) || a.bandwidth - b.bandwidth);
-	if (mid.length) return mid[0];
-	const known = video.filter(v => v.height > 0).sort((a, b) => b.height - a.height);
-	if (known.length) return known.find(v => v.height <= 1080) || known.at(-1);
-	return video.sort((a, b) => a.bandwidth - b.bandwidth)[Math.floor(video.length / 2)];
+	if (!video.length) return [];
+	const tier = v => {
+		if (v.height === 720) return 0;
+		if (v.height >= 480 && v.height <= 1080) return 1;
+		if (v.height > 0 && v.height <= 1080) return 2;
+		if (v.height > 1080) return 3;
+		return 4;
+	};
+	return [...video].sort((a, b) => {
+		const ta = tier(a);
+		const tb = tier(b);
+		if (ta !== tb) return ta - tb;
+		if (ta === 1) return Math.abs(a.height - 720) - Math.abs(b.height - 720) || a.bandwidth - b.bandwidth;
+		if (ta === 2 || ta === 3) return b.height - a.height;
+		return a.bandwidth - b.bandwidth;
+	});
 }
 
 function parseMediaPlaylist(text, playlistUrl) {
@@ -248,19 +256,26 @@ export async function parseHlsPlaylist(masterUrl, { headers = {} } = {}) {
 		});
 	}
 
-	const picked = pickVariant(variants);
-	if (!picked) throw new Error('в master-плейлисте нет видеовариантов');
+	const ranked = rankVariants(variants);
+	if (!ranked.length) throw new Error('в master-плейлисте нет видеовариантов');
 
-	const { text: variantText, finalUrl: variantUrl } = await fetchText(picked.url, headers);
-	const media = parseMediaPlaylist(variantText, variantUrl);
-	if (!media.segs.length) throw new Error(`плейлист ${picked.name}: сегментов нет`);
-
-	return {
-		variant: picked.name,
-		height: picked.height,
-		big: picked.height >= 1000 || picked.height === 0,
-		...media,
-	};
+	let lastErr = null;
+	for (const picked of ranked.slice(0, 4)) {
+		try {
+			const { text: variantText, finalUrl: variantUrl } = await fetchText(picked.url, headers);
+			const media = parseMediaPlaylist(variantText, variantUrl);
+			if (!media.segs.length) throw new Error(`плейлист ${picked.name}: сегментов нет`);
+			return {
+				variant: picked.name,
+				height: picked.height,
+				big: picked.height >= 1000 || picked.height === 0,
+				...media,
+			};
+		} catch (e) {
+			lastErr = e;
+		}
+	}
+	throw lastErr || new Error('не удалось загрузить ни один видеовариант HLS');
 }
 
 async function decodeLocalSegment(ffmpeg, rawPath, png, rgbPath) {

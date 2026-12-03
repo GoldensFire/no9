@@ -6,6 +6,8 @@
 //   - GET /api/video/<id>/?format=json                                     — метаданные и проверка живости
 //   - GET /api/play/options/<id>/?format=json&no_404=true                  — прямой HLS URL (video_balancer.m3u8)
 
+import { fetchMultiIp } from '../video/http.js';
+
 export const RUTUBE_API = 'https://rutube.ru/api';
 export const RUTUBE_MIN_LENGTH_S = 900;
 
@@ -32,11 +34,11 @@ async function getJson(url, { tries = 3, allowNotFound = false } = {}) {
 	for (let i = 1; ; i++) {
 		try {
 			await throttle();
-			const r = await fetch(url, { headers: RUTUBE_HEADERS, signal: AbortSignal.timeout(FETCH_TIMEOUT_MS) });
+			const r = await fetchMultiIp(url, { headers: RUTUBE_HEADERS, timeoutMs: FETCH_TIMEOUT_MS });
 			if (allowNotFound && (r.status === 404 || r.status === 410)) {
 				return { notFound: true, status: r.status, json: null };
 			}
-			const text = await r.text();
+			const text = r.text();
 			if (r.status >= 500 || r.status === 429) throw new Error(`Rutube HTTP ${r.status}`);
 			if (!r.ok) {
 				throw Object.assign(new Error(`Rutube HTTP ${r.status}: ${text.slice(0, 160)}`), { final: true, status: r.status });
