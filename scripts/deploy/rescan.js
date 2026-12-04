@@ -25,7 +25,8 @@ export async function pullPendingRescans() {
 		return rows
 			.map(row => ({ packId: Number(row.pack_id), model: String(row.model ?? '').trim() }))
 			.filter(item => Number.isFinite(item.packId) && item.packId > 0 && item.model);
-	} catch {
+	} catch (error) {
+		console.warn(`[rescan] не удалось прочитать очередь pack_rescans из D1: ${error?.message ?? error}`);
 		return [];
 	}
 }

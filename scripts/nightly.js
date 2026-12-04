@@ -63,6 +63,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
+import { DatabaseSync } from 'node:sqlite';
 import { config } from '../src/config.js';
 import { pullPendingRescans, markRescans } from './deploy/rescan.js';
 
@@ -361,6 +362,86 @@ if (!process.env.GITHUB_ACTIONS) {
 	await run(process.execPath, ['--no-warnings', 'scripts/state.js', 'sync']);
 }
 
+/**
+ * Сверить итог точечного перескана по реальной базе, а не по коду выхода.
+ *
+ * Индексатор при исчерпанной квоте Gemini или временном отказе модели выходит
+ * с кодом 0 (это не авария), и слепая отметка `status = 'done'` по `code === 0`
+ * молча теряла заявки (так пропали 3069 и 27231 28.11.2026). Здесь проверяем
+ * каждый пак в data/sibase.db: обновилась ли модель и время разметки.
+ * При кончившейся суточной квоте или ещё не доехавшем в базу паке заявка
+ * остаётся в `pending`, чтобы её подобрал следующий обход.
+ */
+function inspectRescanResults(packIds, model, sinceMs) {
+	const dbPath = path.join(root, 'data', 'sibase.db');
+	const out = { done: [], retryLater: [], unavailable: [], failed: [] };
+
+	if (!fs.existsSync(dbPath)) {
+		out.failed.push(...packIds);
+		return out;
+	}
+
+	const db = new DatabaseSync(dbPath, { readOnly: true });
+
+	try {
+		const day = new Intl.DateTimeFormat('en-CA', {
+			timeZone: 'America/Los_Angeles',
+			year: 'numeric',
+			month: '2-digit',
+			day: '2-digit',
+		}).format(new Date());
+
+		let usageRow = null;
+		let limitRow = null;
+
+		try {
+			usageRow = db.prepare('SELECT requests, quota_hits FROM gemini_usage WHERE day = ? AND model = ?')
+				.get(day, model);
+			limitRow = db.prepare('SELECT day_limit, unavailable, note FROM gemini_limits WHERE model = ?')
+				.get(model);
+		} catch {
+			// Таблицы квот ещё не создавались
+		}
+
+		const unavailable = Number(limitRow?.unavailable ?? 0) === 1;
+		const dayLimit = limitRow?.day_limit ?? null;
+		const spentOut = (usageRow?.quota_hits ?? 0) > 0
+			|| (dayLimit !== null && (usageRow?.requests ?? 0) >= dayLimit);
+
+		const selectPack = db.prepare(
+			'SELECT id, topics_model, summary_model, topics_at, summary_at FROM packages WHERE id = ?',
+		);
+
+		for (const id of packIds) {
+			const row = selectPack.get(id);
+
+			if (!row) {
+				out.retryLater.push(id);
+				continue;
+			}
+
+			const updated = row.topics_model === model
+				&& row.summary_model === model
+				&& Number(row.topics_at ?? 0) >= sinceMs
+				&& Number(row.summary_at ?? 0) >= sinceMs;
+
+			if (updated) {
+				out.done.push(id);
+			} else if (unavailable) {
+				out.unavailable.push(id);
+			} else if (spentOut) {
+				out.retryLater.push(id);
+			} else {
+				out.failed.push(id);
+			}
+		}
+
+		return { ...out, refusal: limitRow?.note ?? null };
+	} finally {
+		db.close();
+	}
+}
+
 // Точечные заявки админа на перескан паков выбранной моделью Gemini
 // (см. cf/src/library/rescan.js и scripts/deploy/rescan.js). Выполняются
 // до обычных проходов, чтобы уложиться в квоту и уехать на сайт этим же запуском.
@@ -377,6 +458,7 @@ if (pendingRescans.length > 0) {
 
 	for (const [model, packIds] of byModel) {
 		say(`Перескан по заявке админа: паки ${packIds.join(', ')} моделью ${model}.`);
+		const batchStartedAt = Date.now();
 		const code = await run(process.execPath, [
 			'--no-warnings', 'src/indexer.js',
 			'--steps=topics,summary,recalc',
@@ -386,11 +468,32 @@ if (pendingRescans.length > 0) {
 			`--minutes=${timeLeft()}`,
 		]);
 
-		if (code === 0) {
-			await markRescans(packIds, { status: 'done' });
-		} else {
+		if (code !== 0) {
 			say(`Перескан паков ${packIds.join(', ')} моделью ${model} завершился с кодом ${code}.`);
 			await markRescans(packIds, { status: 'error', error: `код ${code}` });
+			continue;
+		}
+
+		const checked = inspectRescanResults(packIds, model, batchStartedAt);
+
+		if (checked.done.length > 0) {
+			say(`Перескан выполнен (${model}): паки ${checked.done.join(', ')}.`);
+			await markRescans(checked.done, { status: 'done' });
+		}
+
+		if (checked.retryLater.length > 0) {
+			say(`Перескан отложен (${model} — кончилась квота или пак ещё не в базе): паки ${checked.retryLater.join(', ')} оставлены в pending.`);
+		}
+
+		if (checked.unavailable.length > 0) {
+			const msg = checked.refusal || 'модель недоступна для ключа';
+			say(`Перескан не выполнен (${model}): ${msg} — паки ${checked.unavailable.join(', ')}.`);
+			await markRescans(checked.unavailable, { status: 'error', error: msg });
+		}
+
+		if (checked.failed.length > 0) {
+			say(`Перескан не обновил разметку (${model}): паки ${checked.failed.join(', ')} — оставлены с ошибкой.`);
+			await markRescans(checked.failed, { status: 'error', error: 'разметка не обновилась' });
 		}
 	}
 }

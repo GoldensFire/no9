@@ -249,6 +249,19 @@ jobs:
           if [ "$DEPLOY" != "true" ]; then args="$args --no-deploy"; fi
           node --no-warnings scripts/nightly.js $args
 
+      # Лёгкий пинг IndexNow по /sitemap-fresh.xml: в Actions выкладка идёт
+      # только базой (dbOnly), поэтому полный scripts/deploy/indexnow.js сюда
+      # не доходит. Читаем свежую карту по HTTP (как scripts/recrawl.js) и шлём
+      # только новые/изменившиеся адреса, запоминая их в indexnow_sent до полки.
+      - name: Пинг IndexNow (свежие паки)
+        if: ${{ !cancelled() && steps.state.outcome == 'success' && steps.keys.outputs.deploy == 'true' }}
+        continue-on-error: true
+        timeout-minutes: 5
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: node --no-warnings scripts/indexnow-fresh.js
+
       # Переобход в Яндексе: каждые сутки назвать Вебмастеру сто пятьдесят
       # адресов, которые стоит перечитать (см. scripts/recrawl.js).
       #

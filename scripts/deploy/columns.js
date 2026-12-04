@@ -95,6 +95,10 @@ export const COLUMNS = [
 	['pack_steam', 'description', 'TEXT'],
 	// Предвычисленная корзина игрового времени партии (under30..180plus или '' при выбросе, см. src/buckets.js)
 	['pack_duration', 'bucket', 'TEXT'],
+	// Поля отзыва жюри на конкурсный пак: общий комментарий, плюсы и минусы (cf/src/library/contest-packs.js)
+	['contest_pack_scores', 'note', "TEXT NOT NULL DEFAULT ''"],
+	['contest_pack_scores', 'pros', "TEXT NOT NULL DEFAULT ''"],
+	['contest_pack_scores', 'cons', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**

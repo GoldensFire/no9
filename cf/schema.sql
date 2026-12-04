@@ -827,6 +827,9 @@ CREATE TABLE IF NOT EXISTS contest_pack_scores (
 	jury_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
 	played INTEGER NOT NULL DEFAULT 0,
 	score INTEGER CHECK (score BETWEEN 1 AND 10),
+	note TEXT NOT NULL DEFAULT '',
+	pros TEXT NOT NULL DEFAULT '',
+	cons TEXT NOT NULL DEFAULT '',
 	updated_at INTEGER NOT NULL,
 	PRIMARY KEY (contest_id, package_id, jury_id)
 );
@@ -839,6 +842,18 @@ CREATE TABLE IF NOT EXISTS contest_excluded (
 	contest_id TEXT NOT NULL,
 	package_id INTEGER NOT NULL,
 	excluded_at INTEGER NOT NULL,
+	PRIMARY KEY (contest_id, package_id)
+);
+
+-- Паки, убранные организатором из отбора жюри (заведомо слабые работы, которые
+-- жюри нет смысла играть и оценивать). Для обычных посетителей ничего не меняется —
+-- пак остаётся в общем списке; разделение видно только жюри и хозяину сайта
+-- (см. cf/src/library/contest-packs.js).
+CREATE TABLE IF NOT EXISTS contest_rejected (
+	contest_id TEXT NOT NULL,
+	package_id INTEGER NOT NULL,
+	rejected_by INTEGER,
+	rejected_at INTEGER NOT NULL,
 	PRIMARY KEY (contest_id, package_id)
 );
 
