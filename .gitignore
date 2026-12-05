@@ -32,6 +32,9 @@ data/state-mark.json
 # Отчёты о ночных обходах: у каждой машины свои
 data/nightly/
 
+# Локальные записи live-стримов (Вариант B): гигабайты видео на диске ПК
+data/recordings/
+
 # Вывод разовых запусков индексатора, отложенный в файл
 data/*.log
 
@@ -83,6 +86,8 @@ src/subject.js
 src/theme-search.js
 src/neighbors.js
 src/updater.js
+src/text-pages.js
+src/markdown-html.js
 src/gemini/translate.js
 data/.fuzzy-nomask.mjs
 
