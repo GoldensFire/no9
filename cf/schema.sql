@@ -996,6 +996,18 @@ CREATE TABLE IF NOT EXISTS ext_videos (
 CREATE INDEX IF NOT EXISTS ix_ext_videos_plat_pub ON ext_videos (platform, published_at);
 CREATE INDEX IF NOT EXISTS ix_ext_videos_ch ON ext_videos (platform, channel_id);
 
+-- Кэш редкости достижений (сколько зарегистрированных пользователей имеют
+-- каждое достижение уровня I+ и сколько всего пользователей в таблице users).
+-- Обновляется лениво раз в 6 часов в cf/src/library/achievement-rarity.js.
+CREATE TABLE IF NOT EXISTS achievement_rarity (
+	role TEXT NOT NULL,
+	ach_id TEXT NOT NULL,
+	holders INTEGER NOT NULL,
+	total_users INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (role, ach_id)
+);
+
 -- Известные каналы внешних площадок: из категории SIGame, поиска, live-поллера
 -- и моста из socialMedias Twitch-стримеров.
 CREATE TABLE IF NOT EXISTS ext_channels (
