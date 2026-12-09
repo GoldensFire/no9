@@ -1668,11 +1668,16 @@ export const SUBJECT_ICONS = {
 	// Zenless Zone Zero: неоново-лаймовый Банбу / ZZZ
 	'zenless zone zero': '<rect x="3" y="3" width="18" height="18" rx="3.4" fill="#18181b" stroke="#a3e635" stroke-width="1.6"/>'
 		+ '<path d="M6.4 7.4h11.2L6.4 16.6h11.2" fill="none" stroke="#a3e635" stroke-width="2.3" stroke-linecap="round" stroke-linejoin="round"/>',
+
+	// Фёдор Достоевский: классическая книга и золотое перо
+	'fedor dostoevskii': '<rect x="4.5" y="3.5" width="12.5" height="17" rx="1.8" fill="#7f1d1d" stroke="#fbbf24" stroke-width="1.3"/>'
+		+ '<path d="M7.5 3.5v17M10 8h4.5M10 11.2h4" stroke="#fde68a" stroke-width="1.3" stroke-linecap="round"/>'
+		+ '<path d="M13.5 18.5l6.5-10.5c-2.6-.2-4.8 1.3-6 4l-1.2 4.6z" fill="#fbbf24" stroke="#b45309" stroke-width="0.9"/>',
 };
 
 export const subjectIconId = key => 'si-' + String(key ?? '').trim().replace(/[^a-z0-9]+/g, '-');
 
-/** Собрать SVG-спрайт /subject-icons.svg со всеми 338 <symbol viewBox="0 0 24 24">. */
+/** Собрать SVG-спрайт /subject-icons.svg со всеми 339 <symbol viewBox="0 0 24 24">. */
 export function buildSubjectIconsSprite() {
 	const symbols = Object.entries(SUBJECT_ICONS)
 		.map(([key, body]) => `<symbol id="${subjectIconId(key)}" viewBox="0 0 24 24">${body}</symbol>`)

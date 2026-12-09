@@ -20,6 +20,7 @@
     "i18n": "node --no-warnings scripts/i18n.js translate",
     "i18n:status": "node --no-warnings scripts/i18n.js status",
     "i18n:summaries": "node --no-warnings scripts/i18n.js summaries",
+    "texts:pull": "node --no-warnings scripts/deploy/text-edits.js",
     "emoji": "node --no-warnings scripts/emoji.js",
     "cf:setup": "node --no-warnings scripts/setup-cf.js",
     "cf:migrate-auth": "node --no-warnings scripts/migrate-auth.js",

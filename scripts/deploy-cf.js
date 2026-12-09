@@ -208,6 +208,8 @@ async function main() {
 	// без единого чтения D1 в рантайме (см. scripts/deploy/community-stats.js).
 	if (!dbOnly) {
 		await pullCommunityStats();
+		const { pullTextEdits } = await import('./deploy/text-edits.js');
+		await pullTextEdits();
 	}
 
 	// Статику собирает тот, у кого она есть. В репозитории её нет: наверх

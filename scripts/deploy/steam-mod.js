@@ -46,33 +46,77 @@ function saveSteamAuthorLinks(links) {
 }
 
 /**
- * Привезти из D1 ручные связки «SteamID64 ↔ ВК/автор» для шага plagiarism.
+ * Привезти из D1 связки «SteamID64 ↔ ВК/автор» для шага plagiarism:
+ *   1. Ручные связки админа из steam_author_links;
+ *   2. Подтверждённые связки авторизованных пользователей (user_vk ↔ user_steam / users.steam_id);
+ *   3. Назначенные подписи пользователей со Steam (author_badges ↔ user_steam / users.steam_id).
  * Не вышло дотянуться до D1 — берётся прежняя сохранённая копия.
  *
  * @returns {Promise<Array<{creatorId: string, targetKind: string, targetValue: string}>>}
  */
 export async function pullSteamAuthorLinks() {
 	try {
-		const rows = await askRows(`
-			SELECT creator_id, target_kind, target_value
-			FROM steam_author_links
-		`);
+		const isMissingTable = error => /no such table/i.test(String(error?.message ?? ''));
+		const askOptional = sql => askRows(sql).catch(error => {
+			if (isMissingTable(error)) {
+				return [];
+			}
 
-		const links = (rows ?? [])
-			.filter(row => row?.creator_id && row?.target_kind && row?.target_value)
-			.map(row => ({
-				creatorId: String(row.creator_id).trim(),
-				targetKind: String(row.target_kind).trim(),
-				targetValue: String(row.target_value).trim(),
-			}));
+			throw error;
+		});
+
+		const [manualRows, userVkRows, userBadgeRows] = await Promise.all([
+			askOptional(`
+				SELECT creator_id, target_kind, target_value
+				FROM steam_author_links
+			`),
+			askOptional(`
+				SELECT s.steam_id AS creator_id, 'vk_url' AS target_kind, 'https://vk.com/id' || v.vk_id AS target_value
+				FROM user_vk v
+				JOIN (
+					SELECT user_id, steam_id FROM user_steam
+					UNION
+					SELECT id AS user_id, steam_id FROM users WHERE steam_id IS NOT NULL AND steam_id <> ''
+				) s ON s.user_id = v.user_id
+				WHERE v.vk_id IS NOT NULL AND v.vk_id <> ''
+			`),
+			askOptional(`
+				SELECT s.steam_id AS creator_id, 'author_key' AS target_kind, b.author_key AS target_value
+				FROM author_badges b
+				JOIN (
+					SELECT user_id, steam_id FROM user_steam
+					UNION
+					SELECT id AS user_id, steam_id FROM users WHERE steam_id IS NOT NULL AND steam_id <> ''
+				) s ON s.user_id = b.user_id
+				WHERE b.author_key IS NOT NULL AND b.author_key <> ''
+			`),
+		]);
+
+		const seen = new Set();
+		const links = [];
+
+		for (const row of [...(manualRows ?? []), ...(userVkRows ?? []), ...(userBadgeRows ?? [])]) {
+			const creatorId = String(row?.creator_id ?? '').trim();
+			const targetKind = String(row?.target_kind ?? '').trim();
+			const targetValue = String(row?.target_value ?? '').trim();
+
+			if (!creatorId || !targetKind || !targetValue) {
+				continue;
+			}
+
+			const dedupKey = `${creatorId}\0${targetKind}\0${targetValue}`;
+
+			if (seen.has(dedupKey)) {
+				continue;
+			}
+
+			seen.add(dedupKey);
+			links.push({ creatorId, targetKind, targetValue });
+		}
 
 		saveSteamAuthorLinks(links);
 		return links;
 	} catch (error) {
-		if (/no such table/i.test(error?.message ?? '')) {
-			return [];
-		}
-
 		console.log(`Связки авторов Steam наверху прочитать не вышло (${error.message}). Беру прежнее состояние.`);
 		return readSteamAuthorLinks();
 	}
