@@ -1026,3 +1026,25 @@ CREATE TABLE IF NOT EXISTS ext_channels (
 	added_at INTEGER NOT NULL,
 	PRIMARY KEY (platform, channel_id)
 );
+
+-- ————— счётчик запросов к API (внешний SIStorage и внутренний /api/*) —————
+--
+-- Показывает хозяину сайта в /admin → «Запросы API», куда уходят запросы,
+-- сколько их в день, на какие методы и сколько шлёт каждый внешний ключ
+-- (см. cf/src/library/api-metrics.js).
+--
+-- Пишется не на каждый запрос, а пачками из памяти изолята через ctx.waitUntil
+-- (раз в ~15 секунд или каждые 50 обращений), поэтому на скорость ответа не влияет
+-- и почти не тратит записи D1. Старше 60 дней подчищается ежедневным cron.
+CREATE TABLE IF NOT EXISTS api_daily_stats (
+	day TEXT NOT NULL,
+	scope TEXT NOT NULL,
+	endpoint TEXT NOT NULL,
+	key_id INTEGER NOT NULL DEFAULT 0,
+	hits INTEGER NOT NULL DEFAULT 0,
+	cached INTEGER NOT NULL DEFAULT 0,
+	errors INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (day, scope, endpoint, key_id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_api_daily_stats_day ON api_daily_stats (day);
