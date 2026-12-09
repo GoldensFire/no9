@@ -19,6 +19,7 @@ data/sibase.db-wal
 data/logos/
 data/thumbs/
 data/previews/
+data/subject-icons/
 data/state.tgz
 data/state-stage/
 
@@ -82,7 +83,6 @@ src/i18n.js
 src/i18n/
 src/packlist.js
 src/search.js
-src/subject.js
 src/theme-search.js
 src/neighbors.js
 src/updater.js

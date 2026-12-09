@@ -10,7 +10,7 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import {
-	ASSET, dbPath, force, MARK, prevPath, previewsPath, root, STAGE, TAG, thumbsPath, WORK,
+	ASSET, dbPath, force, MARK, prevPath, previewsPath, root, STAGE, subjectIconsPath, TAG, thumbsPath, WORK,
 } from './config.js';
 
 /**
@@ -218,6 +218,16 @@ export function pack(file) {
 		}
 
 		args.push('data/previews');
+	}
+
+	if (fs.existsSync(subjectIconsPath)) {
+		parts.push('data/subject-icons');
+
+		if (!fs.existsSync(thumbsPath) && !fs.existsSync(previewsPath)) {
+			args.push('-C', '../..');
+		}
+
+		args.push('data/subject-icons');
 	}
 
 	const result = run('tar', args);

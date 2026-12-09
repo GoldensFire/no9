@@ -13,6 +13,7 @@ import {
 	OTHER_KIND_KEYS, SPORT_KEY, isForm, isGenre,
 } from '../config.js';
 import { cleanArea, isCategoryName } from '../franchise.js';
+import { subjectName } from '../subject.js';
 import { ask, GeminiError } from './api.js';
 import { buildPrompt, SCHEMA } from './theme-prompt.js';
 
@@ -54,7 +55,10 @@ function cleanFranchise(value) {
 		return '';
 	}
 
-	return name.slice(0, 60);
+	// Известные написания («Невероятное приключение ДжоДжо», «CS:GO», «Kitchen»)
+	// сводятся к одному имени ещё до записи в базу, чтобы ночной обход не плодил
+	// дублей в «Пак целиком про одно» (см. src/subject.js)
+	return subjectName(name).slice(0, 60);
 }
 
 /**

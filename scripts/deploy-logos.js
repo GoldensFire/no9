@@ -47,7 +47,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 
-import { local, previewsPath, root, thumbsPath } from './deploy/options.js';
+import { local, previewsPath, root, subjectIconsPath, thumbsPath } from './deploy/options.js';
 import { run, sleep } from './deploy/wrangler.js';
 import { siteOrigin } from './deploy/site.js';
 import { logoUrl, previewUrl } from '../src/logo.js';
@@ -161,6 +161,9 @@ const HEADERS = `# Собрано scripts/deploy-logos.js
 
 /logos/preview/*
   Cache-Control: public, max-age=31536000, immutable
+
+/subject-icons/*
+  Cache-Control: public, max-age=86400, stale-while-revalidate=604800
 `;
 
 /** Сколько раз спросить сайт про обложку и сколько ждать между попытками, с. */
@@ -224,6 +227,28 @@ function collect(folder) {
 		counts[kind] = names.length;
 		total += names.length;
 	}
+
+	// Иконки тем «Пак целиком про одно»: дома берём web/subject-icons и кладём поверх
+	// свежие находки ночного прохода из data/subject-icons; в Actions — только data/subject-icons
+	// с полки. Пустая папка всё равно создаётся, чтобы на промах срабатывал 404 no-store.
+	const iconsOut = path.join(folder, 'subject-icons');
+	fs.mkdirSync(iconsOut, { recursive: true });
+	const iconSources = [path.join(root, 'web', 'subject-icons'), subjectIconsPath];
+	const iconNames = new Set();
+
+	for (const srcDir of iconSources) {
+		if (!fs.existsSync(srcDir)) {
+			continue;
+		}
+
+		for (const name of fs.readdirSync(srcDir).filter(file => file.endsWith('.avif'))) {
+			fs.copyFileSync(path.join(srcDir, name), path.join(iconsOut, name));
+			iconNames.add(name);
+		}
+	}
+
+	counts.subjectIcons = iconNames.size;
+	total += iconNames.size;
 
 	return { total, counts };
 }
@@ -342,6 +367,14 @@ async function main() {
 			.reduce((sum, file) => sum + fs.statSync(path.join(at, file)).size, 0);
 
 		console.log(`  ${name}: ${counts[kind]} (${(weight / 1024 / 1024).toFixed(1)} МБ)`);
+	}
+
+	if (counts.subjectIcons > 0) {
+		const at = path.join(folder, 'subject-icons');
+		const weight = fs.readdirSync(at)
+			.reduce((sum, file) => sum + fs.statSync(path.join(at, file)).size, 0);
+
+		console.log(`  иконки тем: ${counts.subjectIcons} (${(weight / 1024 / 1024).toFixed(1)} МБ)`);
 	}
 
 	// Крупных копий меньше, чем обложек, — значит, часть паков делится ссылкой

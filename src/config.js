@@ -126,6 +126,13 @@ export const config = {
 	previewsPath: path.join(root, 'data', 'previews'),
 
 	/**
+	 * Склад растровых значков тем «Пак целиком про одно» (64×64 прозрачный AVIF).
+	 * Пополняется ночным шагом `subicons` (см. src/indexer/subject-icons.js),
+	 * ездит на полке рядом с обложками и выкладывается через scripts/deploy-logos.js.
+	 */
+	subjectIconsPath: path.join(root, 'data', 'subject-icons'),
+
+	/**
 	 * Значок сайта. Лежит в корне проекта, а не в web.
 	 *
 	 * Их два, и это не запасной вариант, а разделение по тому, кто спрашивает.

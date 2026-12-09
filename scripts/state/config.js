@@ -55,6 +55,9 @@ export const thumbsPath = path.join(root, 'data', 'thumbs');
  */
 export const previewsPath = path.join(root, 'data', 'previews');
 
+/** Склад иконок тем «Пак целиком про одно» (64×64 AVIF), пополняемый ночным шагом subicons. */
+export const subjectIconsPath = path.join(root, 'data', 'subject-icons');
+
 /**
  * Чем здешняя база помечена: какой свёрток с полки в ней развёрнут. Сверять
  * по времени файла нельзя — сайт пишет в базу на каждый вход и каждую отметку

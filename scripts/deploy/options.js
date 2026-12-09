@@ -36,6 +36,9 @@ export const thumbsPath = path.join(root, 'data', 'thumbs');
  */
 export const previewsPath = path.join(root, 'data', 'previews');
 
+/** Склад растровых значков тем «Пак целиком про одно» (см. src/indexer/subject-icons.js). */
+export const subjectIconsPath = path.join(root, 'data', 'subject-icons');
+
 // Ключ --local означает местную копию D1 только в скриптах выкладки
 // (deploy-cf.js, deploy-logos.js). В scripts/youtube.js флаг --local включает
 // локальный OCR-движок (--engine=local) и должен писать в боевую D1;

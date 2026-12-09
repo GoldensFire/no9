@@ -67,6 +67,9 @@ export const COLUMNS = [
 	// Иммунитет паков хозяина сайта от плагиата: его паки считаются истинно
 	// оригинальными (cf/src/library/preferences.js, scripts/deploy/immunity.js)
 	['user_settings', 'plagiarism_immunity', 'INTEGER NOT NULL DEFAULT 1'],
+	// Переключатель админского режима для хозяина сайта: при 0 всё скрыто,
+	// как с обычного аккаунта (cf/src/library/preferences.js)
+	['user_settings', 'admin_mode', 'INTEGER NOT NULL DEFAULT 1'],
 	// Что держалось на экране всю игру и метка игры: две записи одного пака —
 	// одна совместная трансляция или разные (src/twitch/marks.js). Заводит их
 	// и сам обход стримов (src/twitch/store.js), кто бы ни пришёл первым

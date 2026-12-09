@@ -373,6 +373,21 @@ CREATE TABLE IF NOT EXISTS plag_media_sync (
 	status TEXT NOT NULL,
 	uploaded_at INTEGER NOT NULL
 );
+
+/* Состояние автоподбора иконок для тем «Пак целиком про одно»
+   (см. src/indexer/subject-icons.js). Хранит итог по каждой теме, чтобы
+   общие темы и уже проверенные франшизы не дёргали Gemini каждую ночь.
+   status: 'ok' | 'skip' | 'miss' | 'error'. Наверх в D1 не едет. */
+CREATE TABLE IF NOT EXISTS subject_icon_state (
+	slug TEXT PRIMARY KEY,
+	subject_key TEXT NOT NULL,
+	display_name TEXT NOT NULL,
+	status TEXT NOT NULL,
+	source TEXT,
+	model TEXT,
+	reason TEXT,
+	checked_at INTEGER NOT NULL
+);
 `);
 
 /**

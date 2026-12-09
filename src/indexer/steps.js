@@ -93,6 +93,7 @@ export const STEPS = [
 	{ key: 'plagiarism', name: 'Плагиат', flag: '--plagiarism', byDefault: true, after: ['vk', 'steam', 'parse', 'prints', 'copies', 'authors'] },
 	{ key: 'plagdetails', name: 'Подробности плагиата в R2', flag: '--plagiarism-details', byDefault: false, after: ['plagiarism'] },
 	{ key: 'recalc', name: 'Пересчёт уровней и ярлыков', flag: '--recalc', byDefault: false, after: ['stats', 'statsnew', 'topics', 'analyze'] },
+	{ key: 'subicons', name: 'Иконки новых тем', flag: '--subject-icons', byDefault: false, after: ['recalc'] },
 ];
 
 /** Какие шаги делать: по флагам, по списку --steps= или, если не сказано, обычный полный проход. */

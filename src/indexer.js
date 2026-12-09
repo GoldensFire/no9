@@ -119,6 +119,7 @@ import { markCopies } from './indexer/copies.js';
 import { checkPlagiarism } from './indexer/plagiarism.js';
 import { syncPlagiarismDetails } from './indexer/plagiarism-details.js';
 import { recalcAll } from './indexer/recalc.js';
+import { fetchSubjectIcons } from './indexer/subject-icons.js';
 
 function printSummary() {
 	const total = db.prepare('SELECT COUNT(*) AS c FROM packages').get().c;
@@ -276,6 +277,7 @@ const RUNNERS = {
 	plagiarism: checkPlagiarism,
 	plagdetails: syncPlagiarismDetails,
 	recalc: recalcAll,
+	subicons: fetchSubjectIcons,
 };
 
 // Не вышла ли у ключа модель новее тех, что в списке. Спрашивается раз в сутки

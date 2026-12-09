@@ -622,13 +622,18 @@ CREATE INDEX IF NOT EXISTS ix_friends_back ON friends (friend_id);
 -- plagiarism_immunity — иммунитет паков хозяина сайта от плагиата: все его
 -- паки считаются истинно оригинальными (показывается и меняется только хозяину
 -- в настройках профиля, читается шагом plagiarism через scripts/deploy/immunity.js).
+--
+-- admin_mode — показывать ли хозяину сайта функции администратора (по умолчанию 1;
+-- при 0 сайт выглядит и работает как с обычного аккаунта, кроме самого переключателя
+-- в настройках учётной записи).
 CREATE TABLE IF NOT EXISTS user_settings (
 	user_id INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
 	private_lists INTEGER NOT NULL DEFAULT 0,
 	updated_at INTEGER NOT NULL,
 	notify_comments INTEGER NOT NULL DEFAULT 1,
 	notify_streams INTEGER NOT NULL DEFAULT 1,
-	plagiarism_immunity INTEGER NOT NULL DEFAULT 1
+	plagiarism_immunity INTEGER NOT NULL DEFAULT 1,
+	admin_mode INTEGER NOT NULL DEFAULT 1
 );
 
 

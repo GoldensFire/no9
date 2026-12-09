@@ -292,7 +292,7 @@ const TAIL = '--tail';
  * у них конечная, а стояли они в одном лишь забеге за свежим.
  */
 const REST_STEPS = 'parse,stats,topics,summary,logos,specials,prints,durations,formats,hyx,'
-	+ 'authors,copies,plagiarism,plagdetails,recalc';
+	+ 'authors,copies,plagiarism,plagdetails,recalc,subicons';
 
 fs.mkdirSync(logsPath, { recursive: true });
 

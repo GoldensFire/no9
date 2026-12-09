@@ -11,6 +11,7 @@ import { CYRILLIC_LANGS, langKey, languageByThemes } from '../language.js';
 import { toLevel } from '../stats.js';
 import { toPrimary } from '../topics.js';
 import { cleanArea, isCategoryName, isFormatMarker } from '../franchise.js';
+import { subjectKey, subjectName } from '../subject.js';
 import { say } from './progress.js';
 import { targetSql } from './queue.js';
 
@@ -143,11 +144,29 @@ function recalcTopics() {
 		// (см. countNamed в topics.js), а в сохранённом лежит от прежних правил —
 		// «Anime openings», «Covers». Область же переводится тем же словарём,
 		// что и свежий ответ модели (см. cleanArea): «Art» → «Искусство»
-		const shrunk = stored
+		// Приводим названия к общему виду (см. subjectName в src/subject.js):
+		// «Невероятное приключение ДжоДжо» → «ДжоДжо», «Kitchen» → «Кухня».
+		// Если после этого в одном паке оказались две записи об одном предмете,
+		// оставляем более весомую (не складывая доли вслепую — темы могли пересекаться)
+		const normalized = stored
 			.filter(f => !isCategoryName(f.name) && !isFormatMarker(f.name))
-			.map(f => (f.kind === 'area' && cleanArea(f.name) && cleanArea(f.name) !== f.name
-				? { ...f, name: cleanArea(f.name) }
-				: f));
+			.map(f => {
+				const base = f.kind === 'area' ? (cleanArea(f.name) || f.name) : f.name;
+				const next = subjectName(base);
+				return next && next !== f.name ? { ...f, name: next } : f;
+			});
+		const byKey = new Map();
+
+		for (const item of normalized) {
+			const key = `${item.kind ?? ''}:${subjectKey(item.name) || item.name.toLowerCase()}`;
+			const prev = byKey.get(key);
+
+			if (!prev || (item.questions ?? 0) > (prev.questions ?? 0) || (item.share ?? 0) > (prev.share ?? 0)) {
+				byKey.set(key, item);
+			}
+		}
+
+		const shrunk = [...byKey.values()];
 		const kept = shrunk.map(f => wholePack(row, f));
 
 		// Доля повторов сверяется со списком всегда, а не только когда список

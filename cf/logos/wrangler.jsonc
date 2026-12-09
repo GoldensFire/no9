@@ -96,7 +96,9 @@
 		{ "pattern": "firepacks.net/logos/thumb/*", "zone_name": "firepacks.net" },
 		{ "pattern": "www.firepacks.net/logos/thumb/*", "zone_name": "firepacks.net" },
 		{ "pattern": "firepacks.net/logos/preview/*", "zone_name": "firepacks.net" },
-		{ "pattern": "www.firepacks.net/logos/preview/*", "zone_name": "firepacks.net" }
+		{ "pattern": "www.firepacks.net/logos/preview/*", "zone_name": "firepacks.net" },
+		{ "pattern": "firepacks.net/subject-icons/*", "zone_name": "firepacks.net" },
+		{ "pattern": "www.firepacks.net/subject-icons/*", "zone_name": "firepacks.net" }
 	],
 
 	// Своего имени на workers.dev ему не нужно: по нему никто не ходит и ходить

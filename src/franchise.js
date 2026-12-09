@@ -32,6 +32,8 @@
 // ответы-механики), сюда не переносится: до этого уровня у FirePacks просто нет
 // данных — в базе лежит имя темы и короткая выжимка, а не сами вопросы.
 
+import { subjectName } from './subject.js';
+
 /** Порог схожести названий (0..1). Значение из SI-HYX, подобрано под опечатку. */
 const SIMILARITY = 0.88;
 
@@ -209,6 +211,16 @@ const NOT_AREAS = new Set([
 	'викторина', 'quiz', 'trivia', 'логика', 'logic', 'угадайка',
 	'популярная культура', 'поп культура', 'pop culture', 'popular culture',
 	'развлечения', 'entertainment', 'медиа', 'media',
+	// Не предмет пака, а «персонажи вообще», «солянка» или «смешанные жанры»
+	'аниме персонажи', 'anime characters', 'персонажи', 'персонажи произведений',
+	'персонажи игр', 'игровые персонажи', 'персонажи кино', 'персонажи мультфильмов',
+	'characters', 'fictional characters', 'game characters', 'movie characters',
+	'алфавитная солянка', 'солянка', 'сборная солянка',
+	'музыкальный микс', 'music mix', 'микс',
+	'кроссоверы', 'crossovers',
+	'поп музыка и рок', 'рок и поп', 'поп и рок', 'русский рэп и поп',
+	'современная музыка', 'музыка 2020 х', 'музыкальные каверы', 'каверы',
+	'films with ъ', 'films with',
 ]);
 
 /**
@@ -336,7 +348,7 @@ export function cleanArea(name, translate = true) {
 
 	const text = String(name ?? '').trim();
 
-	return translate ? AREA_RU.get(key) ?? text : text;
+	return translate ? subjectName(AREA_RU.get(key) ?? text) : text;
 }
 
 /**

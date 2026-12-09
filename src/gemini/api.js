@@ -180,8 +180,8 @@ function tokensAround(at) {
  * @returns {Promise<{at: number, tokens: number}>} запись очереди: после ответа
  *   в неё кладётся настоящая цена вместо оценки
  */
-async function takeTurn(tokens) {
-	const info = modelInfo(activeModel());
+async function takeTurn(tokens, model = activeModel()) {
+	const info = modelInfo(model);
 	const perMinute = info.rpm || 10;
 	const gap = Math.max(config.geminiMinGapMs, Math.round(60_000 / perMinute));
 	const budget = (info.tpm || 250_000) * TOKEN_BUDGET;
@@ -301,8 +301,8 @@ export async function listModels() {
  * Числом потолок задавать нельзя — он у каждой модели свой, и превышение
  * отвергается тем же невнятным 400.
  */
-function thinkingConfig() {
-	const version = Number.parseFloat(/gemini-(\d+(?:\.\d+)?)/.exec(activeModel())?.[1] ?? '0');
+function thinkingConfig(model = activeModel()) {
+	const version = Number.parseFloat(/gemini-(\d+(?:\.\d+)?)/.exec(model)?.[1] ?? '0');
 	return version >= 3 ? { thinkingLevel: 'high' } : { thinkingBudget: -1 };
 }
 
@@ -383,29 +383,33 @@ function parseLoose(text) {
  *   что модель искала в поиске: по этому списку видно, гуглит ли она нужное
  */
 async function askOnce(prompt, schema, options = {}) {
+	const model = options.model || activeModel();
 	const search = grounded(options.search);
 	const withSchema = Boolean(schema) && !(search && searchSchemaOff);
+	const parts = [];
+
+	for (const image of options.images ?? []) {
+		parts.push({ inlineData: { mimeType: image.mimeType, data: image.data } });
+	}
+
+	parts.push({
+		text: withSchema
+			? prompt
+			: `${prompt}\n\nОтветь одним только JSON — без пояснений до и после и без разметки \`\`\`.`,
+	});
 
 	const body = {
-		contents: [{
-			role: 'user',
-			parts: [{
-				text: withSchema
-					? prompt
-					: `${prompt}\n\nОтветь одним только JSON — без пояснений до и после и без разметки \`\`\`.`,
-			}],
-		}],
+		contents: [{ role: 'user', parts }],
 		generationConfig: {
 			temperature: 0,
 			...(withSchema ? { responseMimeType: 'application/json', responseSchema: schema } : {}),
-			...(options.withThinking ? {} : { thinkingConfig: thinkingConfig() }),
+			...(options.withThinking ? {} : { thinkingConfig: thinkingConfig(model) }),
 		},
 		...(search ? { tools: groundingTools() } : {}),
 	};
 
-	const model = activeModel();
 	const payload = JSON.stringify(body);
-	const slot = await takeTurn(guessTokens(payload.length));
+	const slot = await takeTurn(guessTokens(payload.length), model);
 
 	// Расход отмечается до ответа, а не после: в лимит запрос попадает уже тем,
 	// что ушёл, и отказ по нему — такая же потраченная попытка, как удача
@@ -461,6 +465,7 @@ function isOverloaded(error) {
 }
 
 export async function ask(prompt, schema, options = {}) {
+	const model = options.model || activeModel();
 	let lastError = null;
 
 	for (let attempt = 1; attempt <= config.geminiRetries; attempt++) {
@@ -511,7 +516,7 @@ export async function ask(prompt, schema, options = {}) {
 				// узнаётся только так. Запоминаем, чтобы на странице обновления она
 				// была видна закрытой, а не выглядела рабочей до следующей ночи
 				if (/no longer available|is not found|not supported|has been deprecated/i.test(error.message)) {
-					noteUnavailable(activeModel(), error.message);
+					noteUnavailable(model, error.message);
 				}
 
 				error.fatal = true;
@@ -525,7 +530,7 @@ export async function ask(prompt, schema, options = {}) {
 			// секунд: отодвигаем общую очередь и пробуем снова.
 			if (error.status === 429) {
 				if (error.quota) {
-					noteQuotaHit(activeModel(), error.dayLimit);
+					noteQuotaHit(model, error.dayLimit);
 					error.fatal = true;
 					throw error;
 				}
@@ -540,7 +545,7 @@ export async function ask(prompt, schema, options = {}) {
 
 				// Про какой лимит речь, Gemini так и не сказал. Считаем суточным:
 				// три отказа подряд с ожиданием — это уже не минутная заминка
-				noteQuotaHit(activeModel());
+				noteQuotaHit(model);
 				error.fatal = true;
 				error.quota = true;
 				throw error;
