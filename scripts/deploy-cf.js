@@ -51,8 +51,8 @@ import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 
 import { dataPath, dbOnly, local, root, toShelf, whole } from './deploy/options.js';
-import { checkAuth, run, writeDevVars } from './deploy/wrangler.js';
-import { askRows, pour } from './deploy/d1.js';
+import { checkAuth, hasVpsConfig, run, writeDevVars } from './deploy/wrangler.js';
+import { askRows, pour, purgeVpsCache } from './deploy/d1.js';
 import { addMissingColumns } from './deploy/columns.js';
 import { forgetDrifted } from './deploy/drift.js';
 import { pullAuthorNames, pushAuthorNames } from './deploy/author-names.js';
@@ -295,12 +295,16 @@ async function main() {
 	console.log('\n───── Ники авторов наверху ─────');
 	await pushAuthorNames();
 
-	// Подсказываем планировщику SQLite в D1 собрать/обновить статистику sqlite_stat1
-	// по индексам после заливки — это улучшает выбор планов по всей базе.
+	// Подсказываем планировщику SQLite собрать/обновить статистику sqlite_stat1
+	// по индексам после заливки и сбрасываем in-memory кэш VPS.
 	try {
 		await askRows('PRAGMA optimize');
 	} catch {
 		// Не критично для выкладки
+	}
+
+	if (!local && hasVpsConfig()) {
+		await purgeVpsCache();
 	}
 
 	if (local) {

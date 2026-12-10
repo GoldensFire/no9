@@ -64,6 +64,21 @@ export const CLOUDFLARE_ENV = {
 };
 
 /**
+ * Адрес и секрет закрытого шлюза /_internal/* на российском VPS.
+ * Если оба заданы (переменными окружения в Actions или файлами data/vps-url.txt
+ * и data/vps-token.txt дома), все скрипты выкладки и обхода работают с VPS
+ * вместо Cloudflare D1/R2.
+ */
+export const VPS_ENV = {
+	VPS_URL: readSecret('VPS_URL', 'vps-url.txt').replace(/\/+$/, ''),
+	VPS_INTERNAL_TOKEN: readSecret('VPS_INTERNAL_TOKEN', 'vps-token.txt'),
+};
+
+export function hasVpsConfig() {
+	return Boolean(VPS_ENV.VPS_URL && VPS_ENV.VPS_INTERNAL_TOKEN);
+}
+
+/**
  * Что говорить, когда wrangler не смог доказать, что он — это мы.
  *
  * Своё сообщение у него самое непонятное из всех («non-interactive environment»),
@@ -180,7 +195,7 @@ export function run(command, args, { soft = false } = {}) {
  * Cloudflare ничего бы не сказал.
  */
 export function checkAuth() {
-	if (local || CLOUDFLARE_ENV.CLOUDFLARE_API_TOKEN) {
+	if (local || hasVpsConfig() || CLOUDFLARE_ENV.CLOUDFLARE_API_TOKEN) {
 		return;
 	}
 

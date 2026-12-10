@@ -97,6 +97,8 @@ jobs:
 
       - name: Смотреть стримы
         env:
+          VPS_URL: ${{ secrets.VPS_URL }}
+          VPS_INTERNAL_TOKEN: ${{ secrets.VPS_INTERNAL_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           # Через переменные, а не подстановкой в саму команду: то, что пришло
@@ -113,8 +115,8 @@ jobs:
           if [ "$ALL" = "true" ]; then args="$args --all"; fi
           if [ "$RESCAN" = "true" ]; then args="$args --rescan"; fi
           if [ "$DRY" = "true" ]; then args="$args --dry"; fi
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] && [ "$DRY" != "true" ]; then
-            echo "::warning::Нет CLOUDFLARE_API_TOKEN — смотрю без D1"
+          if [ -z "$VPS_INTERNAL_TOKEN" ] && [ -z "$CLOUDFLARE_API_TOKEN" ] && [ "$DRY" != "true" ]; then
+            echo "::warning::Нет VPS_INTERNAL_TOKEN/CLOUDFLARE_API_TOKEN — смотрю без БД"
             args="$args --dry"
           fi
           node --no-warnings scripts/twitch.js $args

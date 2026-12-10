@@ -15,7 +15,33 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { DB_NAME, local, root } from './options.js';
-import { BUSY_WAITS, CLOUDFLARE_ENV, execute, IMPORT_BUSY, sleep } from './wrangler.js';
+import { BUSY_WAITS, CLOUDFLARE_ENV, execute, hasVpsConfig, IMPORT_BUSY, sleep, VPS_ENV } from './wrangler.js';
+
+const useVps = () => !local && hasVpsConfig();
+
+async function vpsRequest(endpoint, body, { timeoutMs = 60_000 } = {}) {
+	return fetch(`${VPS_ENV.VPS_URL}${endpoint}`, {
+		method: 'POST',
+		headers: {
+			Authorization: `Bearer ${VPS_ENV.VPS_INTERNAL_TOKEN}`,
+			'Content-Type': 'application/json',
+		},
+		body: JSON.stringify(body),
+		signal: AbortSignal.timeout(timeoutMs),
+	});
+}
+
+/** Сбросить in-memory кэш VPS после заливки данных или смены состояния. */
+export async function purgeVpsCache(tags = null) {
+	if (!useVps()) {
+		return;
+	}
+	try {
+		await vpsRequest('/_internal/cache/purge', tags ? { tags } : {}, { timeoutMs: 15_000 });
+	} catch {
+		// Не валим выкладку, если кэш не сбросился сразу
+	}
+}
 
 /** Куда стучаться напрямую, без wrangler. */
 export const CLOUDFLARE_API = 'https://api.cloudflare.com/client/v4';
@@ -80,6 +106,21 @@ export async function accountId() {
  * @returns {Promise<string|null>} null — получилось; строка — чем ругались
  */
 export async function askDatabase(sql) {
+	if (useVps()) {
+		let response;
+		try {
+			response = await vpsRequest('/_internal/db/query', { sql });
+		} catch (error) {
+			return `сеть: ${error.message}`;
+		}
+		const body = await response.json().catch(() => null);
+		if (response.ok && body?.success) {
+			return null;
+		}
+		const complaints = (body?.errors ?? []).map(item => item.message).filter(Boolean);
+		return complaints.join('; ') || `HTTP ${response.status}`;
+	}
+
 	const account = await accountId();
 
 	let response;
@@ -123,6 +164,19 @@ export async function askDatabase(sql) {
  * @returns {Promise<Array<object>|null>} строки или null — не вышло
  */
 export async function readDatabase(sql) {
+	if (useVps()) {
+		try {
+			const response = await vpsRequest('/_internal/db/query', { sql });
+			const body = await response.json().catch(() => null);
+			if (!response.ok || !body?.success) {
+				return null;
+			}
+			return body.result?.[0]?.results ?? [];
+		} catch {
+			return null;
+		}
+	}
+
 	const account = await accountId();
 
 	try {
@@ -162,6 +216,33 @@ export async function readDatabase(sql) {
  * часовой пропуск.
  */
 export async function askRows(sql) {
+	if (useVps()) {
+		const retryWaits = [1500, 4000, 10000, 20000];
+		for (let attempt = 0; ; attempt += 1) {
+			let response;
+			try {
+				response = await vpsRequest('/_internal/db/query', { sql }, { timeoutMs: 30_000 });
+			} catch (error) {
+				if (attempt < retryWaits.length) {
+					await new Promise(res => setTimeout(res, retryWaits[attempt]));
+					continue;
+				}
+				throw error;
+			}
+			const body = await response.json().catch(() => null);
+			if (response.ok && body?.success) {
+				return body.result?.[0]?.results ?? [];
+			}
+			const complaint = (body?.errors ?? []).map(item => item.message).filter(Boolean).join('; ') || `HTTP ${response.status}`;
+			const retryable = response.status === 429 || response.status >= 500 || WORTH_RETRY.test(complaint);
+			if (retryable && attempt < retryWaits.length) {
+				await new Promise(res => setTimeout(res, retryWaits[attempt]));
+				continue;
+			}
+			throw new Error(complaint);
+		}
+	}
+
 	if (local || !CLOUDFLARE_ENV.CLOUDFLARE_API_TOKEN) {
 		// Запрос уезжает файлом, а не строкой в командной строке: перенос строки
 		// и кавычки в нём есть всегда, а на Windows команда собирается оболочкой,
@@ -369,7 +450,58 @@ async function pourByQueries(file) {
  * (пропуском из браузера он не пользуется), а выкладка руками после `wrangler login`
  * — обычное дело. Сайт при этом на время заливки ляжет, но лучше так, чем никак.
  */
+async function pourToVps(file) {
+	const full = path.isAbsolute(file) ? file : path.join(root, file);
+	const statements = statementsOf(fs.readFileSync(full, 'utf8'));
+
+	if (statements.length === 0) {
+		return;
+	}
+
+	console.log(`\n$ ${path.basename(file)}: ${statements.length} запрос(ов) в базу VPS`);
+
+	const CHUNK = 200;
+	for (let offset = 0; offset < statements.length; offset += CHUNK) {
+		const slice = statements.slice(offset, offset + CHUNK);
+		for (let attempt = 0; ; attempt += 1) {
+			let complaint = null;
+			try {
+				const response = await vpsRequest('/_internal/db/batch', { statements: slice }, { timeoutMs: 120_000 });
+				const body = await response.json().catch(() => null);
+				if (!response.ok || !body?.success) {
+					complaint = (body?.errors ?? []).map(item => item.message).filter(Boolean).join('; ') || `HTTP ${response.status}`;
+				}
+			} catch (error) {
+				complaint = `сеть: ${error.message}`;
+			}
+
+			if (!complaint) {
+				break;
+			}
+
+			if (!WORTH_RETRY.test(complaint) || attempt >= BUSY_WAITS.length) {
+				console.error(`\nБаза VPS отказала на пачке ${offset + 1}..${offset + slice.length} из ${statements.length}:`);
+				console.error(complaint);
+				process.exit(1);
+			}
+
+			const wait = BUSY_WAITS[attempt];
+			console.log(`Не прошло (${complaint}) — ждём ${wait} с и пробуем снова.`);
+			sleep(wait);
+		}
+
+		if (statements.length > CHUNK) {
+			console.log(`  ${Math.min(offset + CHUNK, statements.length)} из ${statements.length}`);
+		}
+	}
+}
+
 export async function pour(file) {
+	if (useVps()) {
+		await pourToVps(file);
+		return;
+	}
+
 	if (local || !CLOUDFLARE_ENV.CLOUDFLARE_API_TOKEN) {
 		execute(file);
 		return;

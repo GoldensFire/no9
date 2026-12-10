@@ -29,7 +29,7 @@ import path from 'node:path';
 import { askDatabase } from './d1.js';
 import { dataPath } from './options.js';
 import { siteOrigin } from './site.js';
-import { CLOUDFLARE_ENV, sleep } from './wrangler.js';
+import { CLOUDFLARE_ENV, hasVpsConfig, sleep } from './wrangler.js';
 
 /**
  * Сломает ли нынешняя заливка сайт на время работ — то есть звать ли плашку.
@@ -72,7 +72,7 @@ export function pourBreaksSite() {
  * а спрашивать учётную запись без ключа значит уронить всю выкладку на попытке
  * зажечь плашку — то есть на самом необязательном её шаге.
  */
-const canWrite = () => Boolean(CLOUDFLARE_ENV.CLOUDFLARE_API_TOKEN);
+const canWrite = () => Boolean(hasVpsConfig() || CLOUDFLARE_ENV.CLOUDFLARE_API_TOKEN);
 
 /** Как называется строка. То же имя читает cf/src/library/status.js. */
 const KEY = 'maintenance';

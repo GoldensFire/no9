@@ -14,7 +14,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { root } from './options.js';
-import { CLOUDFLARE_ENV } from './wrangler.js';
+import { CLOUDFLARE_ENV, hasVpsConfig, VPS_ENV } from './wrangler.js';
 import { CLOUDFLARE_API, accountId } from './d1.js';
 
 /** Спрошенный однажды адрес. Меняться ему в пределах запуска не с чего. */
@@ -38,6 +38,11 @@ let knownOrigin = null;
  */
 export async function siteOrigin() {
 	if (knownOrigin !== null) {
+		return knownOrigin;
+	}
+
+	if (hasVpsConfig()) {
+		knownOrigin = VPS_ENV.VPS_URL;
 		return knownOrigin;
 	}
 

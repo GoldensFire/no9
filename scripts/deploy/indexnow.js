@@ -13,7 +13,7 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
 import { root } from './options.js';
-import { CLOUDFLARE_ENV, run } from './wrangler.js';
+import { CLOUDFLARE_ENV, hasVpsConfig, run, VPS_ENV } from './wrangler.js';
 import { accountId, CLOUDFLARE_API, databaseId } from './d1.js';
 import { siteOrigin } from './site.js';
 
@@ -58,16 +58,29 @@ const INDEXNOW_LIMIT = 10000;
  * ровно в том, что оттуда нужен успех, а отсюда строки.
  */
 async function queryDatabase(sql, params = []) {
-	const account = await accountId();
+	const serializedParams = params.map(value => value ?? null);
+	let response;
 
-	const response = await fetch(`${CLOUDFLARE_API}/accounts/${account}/d1/database/${databaseId()}/query`, {
-		method: 'POST',
-		headers: {
-			Authorization: `Bearer ${CLOUDFLARE_ENV.CLOUDFLARE_API_TOKEN}`,
-			'Content-Type': 'application/json',
-		},
-		body: JSON.stringify({ sql, params: params.map(value => value ?? null) }),
-	});
+	if (hasVpsConfig()) {
+		response = await fetch(`${VPS_ENV.VPS_URL}/_internal/db/query`, {
+			method: 'POST',
+			headers: {
+				Authorization: `Bearer ${VPS_ENV.VPS_INTERNAL_TOKEN}`,
+				'Content-Type': 'application/json',
+			},
+			body: JSON.stringify({ sql, params: serializedParams }),
+		});
+	} else {
+		const account = await accountId();
+		response = await fetch(`${CLOUDFLARE_API}/accounts/${account}/d1/database/${databaseId()}/query`, {
+			method: 'POST',
+			headers: {
+				Authorization: `Bearer ${CLOUDFLARE_ENV.CLOUDFLARE_API_TOKEN}`,
+				'Content-Type': 'application/json',
+			},
+			body: JSON.stringify({ sql, params: serializedParams }),
+		});
+	}
 
 	const body = await response.json().catch(() => null);
 

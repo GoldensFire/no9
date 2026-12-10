@@ -166,6 +166,8 @@ jobs:
         env:
           VK_TOKEN: ${{ secrets.VK_TOKEN }}
           STEAM_REFRESH_TOKEN: ${{ secrets.STEAM_REFRESH_TOKEN }}
+          VPS_URL: ${{ secrets.VPS_URL }}
+          VPS_INTERNAL_TOKEN: ${{ secrets.VPS_INTERNAL_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
         run: |
@@ -179,11 +181,11 @@ jobs:
             echo "::warning::Ключа STEAM_REFRESH_TOKEN нет — обход Мастерской Steam пропущен."
           fi
 
-          if [ -z "$CLOUDFLARE_API_TOKEN" ] || [ -z "$CLOUDFLARE_ACCOUNT_ID" ]; then
-            echo "::warning::Ключей Cloudflare нет — найденное ляжет на полку, но на сайт не поедет."
-            echo 'deploy=false' >> "$GITHUB_OUTPUT"
-          else
+          if { [ -n "$VPS_URL" ] && [ -n "$VPS_INTERNAL_TOKEN" ]; } || { [ -n "$CLOUDFLARE_API_TOKEN" ] && [ -n "$CLOUDFLARE_ACCOUNT_ID" ]; }; then
             echo 'deploy=true' >> "$GITHUB_OUTPUT"
+          else
+            echo "::warning::Ключей VPS/Cloudflare нет — найденное ляжет на полку, но на сайт не поедет."
+            echo 'deploy=false' >> "$GITHUB_OUTPUT"
           fi
 
           echo 'go=true' >> "$GITHUB_OUTPUT"
@@ -214,6 +216,8 @@ jobs:
           VK_TOKEN: ${{ secrets.VK_TOKEN }}
           STEAM_REFRESH_TOKEN: ${{ secrets.STEAM_REFRESH_TOKEN }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          VPS_URL: ${{ secrets.VPS_URL }}
+          VPS_INTERNAL_TOKEN: ${{ secrets.VPS_INTERNAL_TOKEN }}
           CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
           CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           DEPLOY: ${{ steps.keys.outputs.deploy }}

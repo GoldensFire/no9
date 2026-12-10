@@ -48,7 +48,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 
 import { local, previewsPath, root, subjectIconsPath, thumbsPath } from './deploy/options.js';
-import { run, sleep } from './deploy/wrangler.js';
+import { hasVpsConfig, run, sleep, VPS_ENV } from './deploy/wrangler.js';
 import { siteOrigin } from './deploy/site.js';
 import { logoUrl, previewUrl } from '../src/logo.js';
 
@@ -343,6 +343,72 @@ async function visible(kind, link, name) {
 	}
 }
 
+async function syncLogosToVps(folder) {
+	const groups = [
+		{ kind: 'thumb', dir: inside(folder, 'thumb'), label: 'обложки карточек' },
+		{ kind: 'preview', dir: inside(folder, 'preview'), label: 'крупные копии' },
+		{ kind: 'subject-icons', dir: path.join(folder, 'subject-icons'), label: 'иконки тем' },
+	];
+
+	const auth = { Authorization: `Bearer ${VPS_ENV.VPS_INTERNAL_TOKEN}` };
+	let totalUploaded = 0;
+
+	for (const group of groups) {
+		if (!fs.existsSync(group.dir)) continue;
+		const names = fs.readdirSync(group.dir).filter(n => n.endsWith('.avif'));
+		if (names.length === 0) continue;
+
+		const checkRes = await fetch(`${VPS_ENV.VPS_URL}/_internal/logos/check`, {
+			method: 'POST',
+			headers: { ...auth, 'Content-Type': 'application/json' },
+			body: JSON.stringify({ kind: group.kind, names }),
+			signal: AbortSignal.timeout(30_000),
+		});
+		const checkBody = await checkRes.json().catch(() => null);
+		if (!checkRes.ok || !checkBody?.success) {
+			throw new Error(`VPS logos check (${group.kind}): HTTP ${checkRes.status}`);
+		}
+
+		const missing = checkBody.missing ?? [];
+		console.log(`  VPS ${group.label}: всего ${names.length}, новых к отправке ${missing.length}`);
+
+		if (dryRun || missing.length === 0) continue;
+
+		let cursor = 0;
+		const workers = Array.from({ length: Math.min(8, missing.length) }, async () => {
+			while (cursor < missing.length) {
+				const name = missing[cursor++];
+				const buf = fs.readFileSync(path.join(group.dir, name));
+				let ok = false;
+				for (let attempt = 1; attempt <= 3; attempt++) {
+					try {
+						const res = await fetch(
+							`${VPS_ENV.VPS_URL}/_internal/logos/${group.kind}/${encodeURIComponent(name)}`,
+							{ method: 'PUT', headers: { ...auth, 'Content-Type': 'image/avif' }, body: buf, signal: AbortSignal.timeout(20_000) },
+						);
+						if (res.ok) {
+							ok = true;
+							break;
+						}
+					} catch {
+						// retry
+					}
+					await new Promise(r => setTimeout(r, 500 * attempt));
+				}
+				if (!ok) {
+					throw new Error(`Не удалось загрузить обложку ${group.kind}/${name} на VPS`);
+				}
+				totalUploaded += 1;
+			}
+		});
+		await Promise.all(workers);
+	}
+
+	if (!dryRun) {
+		console.log(`Обложки на VPS синхронизированы (отправлено новых: ${totalUploaded}).`);
+	}
+}
+
 async function main() {
 	// Спрашиваем про склад обложек, а не про оба: без него выкладывать нечего
 	// в самом деле — это картинки, которые видны на самом сайте. Склад крупных
@@ -393,15 +459,24 @@ async function main() {
 		return;
 	}
 
-	// Наверх уедут не все три тысячи, а только те, которых там ещё нет: файлы
-	// на стороне Cloudflare узнаются по содержимому, и обычная ночь отправляет
-	// одну-две картинки. Отсюда и весь расчёт: обложка нового пака оказывается
-	// на сайте за те же секунды, что и его строка в D1.
-	run('npx', ['wrangler', 'deploy', '-c', CONFIG, ...(dryRun ? ['--dry-run'] : [])]);
+	if (hasVpsConfig()) {
+		await syncLogosToVps(folder);
 
-	if (dryRun) {
-		console.log('\nПроверка: папка собрана, наверх ничего не отправлено.');
-		return;
+		if (dryRun) {
+			console.log('\nПроверка: на VPS ничего не отправлено.');
+			return;
+		}
+	} else {
+		// Наверх уедут не все три тысячи, а только те, которых там ещё нет: файлы
+		// на стороне Cloudflare узнаются по содержимому, и обычная ночь отправляет
+		// одну-две картинки. Отсюда и весь расчёт: обложка нового пака оказывается
+		// на сайте за те же секунды, что и его строка в D1.
+		run('npx', ['wrangler', 'deploy', '-c', CONFIG, ...(dryRun ? ['--dry-run'] : [])]);
+
+		if (dryRun) {
+			console.log('\nПроверка: папка собрана, наверх ничего не отправлено.');
+			return;
+		}
 	}
 
 	// Проверяем оба маршрута, и каждый — своим самым поздним файлом. Склады

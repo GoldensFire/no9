@@ -6,7 +6,7 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { CLOUDFLARE_ENV } from '../scripts/deploy/wrangler.js';
+import { CLOUDFLARE_ENV, hasVpsConfig, VPS_ENV } from '../scripts/deploy/wrangler.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const CLOUDFLARE_API = 'https://api.cloudflare.com/client/v4';
@@ -26,9 +26,9 @@ function readDatabaseId() {
 	}
 }
 
-/** Есть ли ключ Cloudflare для выгрузки в R2. */
+/** Есть ли ключ VPS или Cloudflare для выгрузки разборов плагиата. */
 export function hasR2Config() {
-	return Boolean(CLOUDFLARE_ENV.CLOUDFLARE_API_TOKEN);
+	return Boolean(hasVpsConfig() || CLOUDFLARE_ENV.CLOUDFLARE_API_TOKEN);
 }
 
 /** Определить Cloudflare Account ID по переменной окружения или через API. */
@@ -85,7 +85,49 @@ function objectUrl(accountId, key, bucket = PLAG_BUCKET) {
 	return `${CLOUDFLARE_API}/accounts/${accountId}/r2/buckets/${encodeURIComponent(bucket)}/objects/${encoded}`;
 }
 
+async function vpsR2Request(method, key, { body = null, contentType = null, attempts = 4 } = {}) {
+	const encoded = key.split('/').map(encodeURIComponent).join('/');
+	const url = `${VPS_ENV.VPS_URL}/_internal/r2/${encoded}`;
+	const headers = { Authorization: `Bearer ${VPS_ENV.VPS_INTERNAL_TOKEN}` };
+	if (contentType) {
+		headers['Content-Type'] = contentType;
+	}
+
+	let lastError;
+	for (let attempt = 1; attempt <= attempts; attempt++) {
+		try {
+			const response = await fetch(url, {
+				method,
+				headers,
+				...(body !== null ? { body } : {}),
+				signal: AbortSignal.timeout(30_000),
+			});
+			if (response.ok || (method === 'DELETE' && response.status === 404)) {
+				return true;
+			}
+			const retryable = response.status === 429 || response.status >= 500;
+			const errText = await response.text().catch(() => '');
+			if (retryable && attempt < attempts) {
+				await sleep(1000 * attempt * attempt);
+				continue;
+			}
+			throw new Error(`VPS R2 ${method} ${key}: HTTP ${response.status} ${errText.slice(0, 160)}`);
+		} catch (error) {
+			lastError = error;
+			if (error.message.startsWith('VPS R2 ') || attempt === attempts) {
+				throw error;
+			}
+			await sleep(1000 * attempt * attempt);
+		}
+	}
+	throw lastError;
+}
+
 async function r2Request(method, key, { body = null, contentType = null, bucket = PLAG_BUCKET, attempts = 4 } = {}) {
+	if (hasVpsConfig()) {
+		return vpsR2Request(method, key, { body, contentType, attempts });
+	}
+
 	const token = CLOUDFLARE_ENV.CLOUDFLARE_API_TOKEN;
 
 	if (!token) {
