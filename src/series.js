@@ -867,16 +867,18 @@ export function lookupPackSeries(packName, people, counts, seriesMap) {
 	let best = null;
 
 	for (const person of people) {
-		const info = counts?.get(person.key);
+		const canonKey = person.canonKey || person.canon_key || person.key;
+		const info = (canonKey && counts?.get(canonKey)) || (person.key && counts?.get(person.key)) || null;
 		const found = (info?.slug && seriesMap.get(`${info.slug}\0${sKey}`))
-			|| (person.key && seriesMap.get(`${person.key}\0${sKey}`))
+			|| (canonKey && seriesMap.get(`${canonKey}\0${sKey}`))
+			|| (person.key && person.key !== canonKey && seriesMap.get(`${person.key}\0${sKey}`))
 			|| null;
 
 		if (found && (!best || found.count > best.count)) {
 			best = {
 				name: found.name,
 				count: found.count,
-				author: info?.name || found.author || person.name,
+				author: info?.name || found.author || person.name || person.canon_name || '',
 				authorSlug: info?.slug || found.authorSlug || '',
 			};
 		}

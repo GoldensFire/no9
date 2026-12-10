@@ -23,7 +23,7 @@ import { measurePackDurationDetail } from '../pack-duration.js';
 import { ensurePreview, ensureThumb, hasPreview, isAvif } from '../thumbs.js';
 import { thumbName } from '../logo.js';
 import { force, jobs, refit, reparse, retryFailed } from './options.js';
-import { buryDeadLink, drain, isSteamPack, retryNetwork, withPackArchive } from './pipeline.js';
+import { buryDeadLink, drain, isSteamPack, isVkBuryStopped, retryNetwork, withPackArchive } from './pipeline.js';
 import { say } from './progress.js';
 import { NEWEST_FIRST, queueNote, targetSql } from './queue.js';
 import {
@@ -404,23 +404,36 @@ export async function parsePackages() {
 				say('parse', `${label} ${display} -> «${parsed.name}», вопросов ${parsed.questionCount}, `
 					+ `${Math.round(totalSize / 1024 / 1024)} МБ${about}`);
 			} catch (error) {
-				const isDead = error instanceof DeadLinkError || error instanceof SteamGoneError;
-				const status = isDead ? 'dead' : 'error';
+				const isSteamGone = error instanceof SteamGoneError;
+				const isVkDead = error instanceof DeadLinkError;
 
-				if (status === 'dead') {
-					dead++;
-				} else {
+				// Пак уже был разобран: хороним только через общий предохранитель
+				// с откатом пачки, а временные сбои и отказ ВК оставляют прежний разбор
+				if (row.status === 'ok') {
+					if (buryDeadLink(row, error)) {
+						dead++;
+						say('parse', `${label} ${display} -> не вышло: ${error.message}`);
+					} else {
+						failed++;
+						clearRecheck.run(row.id);
+						say('parse', `${label} ${display} -> не вышло: ${error.message}; оставляю прежний разбор`);
+					}
+				} else if (isVkDead && isVkBuryStopped()) {
 					failed++;
-				}
-
-				// Пак уже был разобран: временная ошибка не повод убирать его из выдачи
-				if (status === 'error' && row.status === 'ok') {
-					clearRecheck.run(row.id);
-					say('parse', `${label} ${display} -> не вышло: ${error.message}; оставляю прежний разбор`);
+					updateFailed.run('error', error.message, Date.now(), row.id);
+					say('parse', `${label} ${display} -> не вышло (ВК в отказе): ${error.message}`);
 				} else {
+					const status = (isVkDead || isSteamGone) ? 'dead' : 'error';
+
+					if (status === 'dead') {
+						dead++;
+					} else {
+						failed++;
+					}
+
 					updateFailed.run(status, error.message, Date.now(), row.id);
 
-					if (isDead && isSteamPack(row)) {
+					if (isSteamGone && isSteamPack(row)) {
 						markPackSteamState.run('dead', Date.now(), row.id);
 					}
 

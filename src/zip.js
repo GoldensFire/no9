@@ -78,6 +78,18 @@ export class StaleLinkError extends Error {
  */
 const serverHiccup = status => status >= 500 || status === 429;
 
+/**
+ * HTML в ответе, который не означает «документ удалён»:
+ *   - ответ уже пришёл с хранилища userapi.com (vk.com подтвердил существование
+ *     файла и выдал 302, но само хранилище сбойнуло или подпись протухла);
+ *   - vk.com перекинул на страницу авторизации, проверки или 429.
+ */
+function isTemporaryHtml(response) {
+	const finalUrl = String(response.url ?? '');
+	return /(?:^https?:\/\/[^/]*userapi\.com\/|^https?:\/\/(?:login|id)\.vk\.|\/(?:login|429|challenge)(?:[/?#]|$))/i
+		.test(finalUrl);
+}
+
 async function fetchRange(url, from, to) {
 	const response = await fetch(url, {
 		headers: {
@@ -88,6 +100,10 @@ async function fetchRange(url, from, to) {
 	});
 
 	if (serverHiccup(response.status)) {
+		throw new StaleLinkError(response.status);
+	}
+
+	if ((response.headers.get('content-type') ?? '').startsWith('text/html')) {
 		throw new StaleLinkError(response.status);
 	}
 
@@ -271,7 +287,7 @@ async function fetchTail(url, length) {
 	}
 
 	if ((response.headers.get('content-type') ?? '').startsWith('text/html')) {
-		throw new DeadLinkError();
+		throw isTemporaryHtml(response) ? new StaleLinkError(response.status) : new DeadLinkError();
 	}
 
 	if (response.status !== 206 && response.status !== 200) {
@@ -309,7 +325,7 @@ export async function getRemoteSize(url) {
 	}
 
 	if ((response.headers.get('content-type') ?? '').startsWith('text/html')) {
-		throw new DeadLinkError();
+		throw isTemporaryHtml(response) ? new StaleLinkError(response.status) : new DeadLinkError();
 	}
 
 	if (response.status === 206) {

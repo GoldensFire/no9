@@ -156,6 +156,10 @@ export const updateHyx = db.prepare('UPDATE packages SET hyx_files = ?, hyx_deta
 
 export const updateFailed = db.prepare(`UPDATE packages SET status = ?, error = ?, recheck = 0, indexed_at = ? WHERE id = ?`);
 
+/** Прежнее состояние строки перед похоронами и его возврат при откате пачки (см. buryDeadLink в pipeline.js). */
+export const readBurialState = db.prepare('SELECT status, error, indexed_at FROM packages WHERE id = ?');
+export const restoreBuried = db.prepare('UPDATE packages SET status = ?, error = ?, indexed_at = ? WHERE id = ?');
+
 /**
  * Пометку «разобрать заново» снимает любой исход разбора, в том числе неудачный.
  * Иначе пак, который перезалили сломанным, просился бы в очередь каждую ночь

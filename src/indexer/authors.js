@@ -8,7 +8,10 @@
 
 import { db } from '../db.js';
 import { APPLY_CHOSEN_NAMES_SQL } from '../author-names.js';
-import { pullHiddenPacks, readReuploadPacks } from '../../scripts/deploy/hidden.js';
+import { perPackGames } from '../keys.js';
+import { isCommonFirstName, isPlaceholderAuthor } from '../author-disambig.js';
+import { pullHiddenPacks, readHiddenPacks, readReuploadPacks } from '../../scripts/deploy/hidden.js';
+import { detectMultiUploaders, resolveAuthorSplits } from './author-splits.js';
 import { say } from './progress.js';
 
 // ————— один автор — один человек —————
@@ -98,41 +101,65 @@ import { say } from './progress.js';
  * (см. REUPLOAD_PACKS_FILE в scripts/deploy/hidden.js). Не привёзся — берётся
  * прошлая копия.
  */
-export async function mergeAuthors() {
-	await pullHiddenPacks();
+export async function mergeAuthors({ database = db, pull = true, dryRun = false } = {}) {
+	if (pull) {
+		await pullHiddenPacks();
+	}
 
 	const reuploads = readReuploadPacks();
+	const hidden = readHiddenPacks();
 
-	// Строка на «подпись под паком, выложенным с этого аккаунта». Мёртвые
-	// и похороненные паки в счёт идут наравне с живыми: аккаунт, с которого
-	// выкладывали, остаётся тем же аккаунтом, а вот подпись, встречающаяся
-	// только у мёртвого пака, без них потеряла бы своего человека
-	//
-	// shared — пак совместный: подписей под ним больше одной. Его аккаунт
-	// подписи не достаётся (см. «совместные паки» выше). reupload — копия или
-	// пак, снятый как выложенный не автором: тоже (см. «перезаливы»)
-	const rows = db.prepare(`
-		SELECT a.author_key AS key, a.author AS name, p.vk_author_url AS account,
-			COALESCE(ps_own.creator_id, ps_mirror.creator_id) AS steam_creator,
+	// Построчная выборка по pack_authors + packages + pack_steam + stats:
+	// одна выборка питает и сводку по подписям (signatures), и Контуры 0–2
+	// разделения тёзок/заглушек (см. src/indexer/author-splits.js).
+	const rawPackRows = database.prepare(`
+		SELECT a.package_id AS package_id, a.author_key AS key, a.author AS name,
+			TRIM(COALESCE(p.vk_author_url, '')) AS account,
+			TRIM(COALESCE(ps_own.creator_id, ps_mirror.creator_id, '')) AS steam_creator,
 			(p.source_key LIKE 'steam:%') AS is_steam,
 			(SELECT COUNT(*) FROM pack_authors b WHERE b.package_id = a.package_id) > 1 AS shared,
 			(p.status = 'copy' OR CAST(COALESCE(p.copy_of, p.id) AS TEXT) IN (SELECT value FROM json_each(?))) AS reupload,
-			COUNT(*) AS packs,
-			SUM(CASE WHEN p.status = 'ok' THEN 1 ELSE 0 END) AS live
+			(p.status = 'ok' AND CAST(COALESCE(p.copy_of, p.id) AS TEXT) NOT IN (SELECT value FROM json_each(?))) AS is_live,
+			(p.status = 'ok') AS raw_live,
+			p.name AS pack_name, p.file_name AS file_name, p.pack_id AS pack_id,
+			p.vk_ts AS vk_ts, p.comment_text AS comment_text,
+			s.started_games AS started_games, p.stats_twins AS stats_twins
 		FROM pack_authors a
 		JOIN packages p ON p.id = a.package_id
 		LEFT JOIN pack_steam ps_own ON ps_own.package_id = p.id
 		LEFT JOIN pack_steam ps_mirror ON ps_mirror.target_package_id = p.id AND ps_mirror.is_primary = 1 AND ps_mirror.state = 'ok'
-		GROUP BY a.author_key, a.author, p.vk_author_url, COALESCE(ps_own.creator_id, ps_mirror.creator_id), is_steam, shared, reupload
-	`).all(JSON.stringify(reuploads));
+		LEFT JOIN stats s ON s.package_id = p.id
+	`).all(JSON.stringify(reuploads), JSON.stringify(hidden));
+
+	const packRows = rawPackRows.map(row => ({
+		package_id: row.package_id,
+		key: row.key,
+		name: row.name,
+		account: row.account,
+		steam_creator: row.steam_creator,
+		is_steam: Boolean(row.is_steam),
+		shared: Boolean(row.shared),
+		reupload: Boolean(row.reupload),
+		is_live: Boolean(row.is_live),
+		raw_live: Boolean(row.raw_live),
+		pack_name: row.pack_name,
+		file_name: row.file_name,
+		pack_id: row.pack_id,
+		vk_ts: row.vk_ts,
+		comment_text: row.comment_text,
+		games: perPackGames(row.started_games, row.stats_twins),
+	}));
+
+	// Контур 0: ВК-аккаунты-агрегаторы / «друзья-выкладчики» не сливают чужие подписи в одного человека
+	const multiUploaders = detectMultiUploaders(packRows);
 
 	/**
-	 * Подпись -> {написания, из них живые, аккаунты одиночных паков ВК,
+	 * Подпись -> {написания, из них живые, аккаунты одиночных паков ВК (живые и все),
 	 * аккаунты всех паков ВК, SteamID64 одиночных/всех Steam-паков, сколько паков}.
 	 */
 	const signatures = new Map();
 
-	for (const row of rows) {
+	for (const row of packRows) {
 		let item = signatures.get(row.key);
 
 		if (!item) {
@@ -141,20 +168,28 @@ export async function mergeAuthors() {
 				spellings: new Map(),
 				live: new Map(),
 				accounts: new Set(),
+				liveAccounts: new Set(),
 				seen: new Set(),
 				steamCreators: new Set(),
+				liveSteamCreators: new Set(),
 				steamSeen: new Set(),
 				packs: 0,
+				livePacks: 0,
 			};
 			signatures.set(row.key, item);
 		}
 
-		item.spellings.set(row.name, (item.spellings.get(row.name) ?? 0) + row.packs);
-		item.live.set(row.name, (item.live.get(row.name) ?? 0) + (row.live ?? 0));
-		item.packs += row.packs;
+		item.spellings.set(row.name, (item.spellings.get(row.name) ?? 0) + 1);
+		item.live.set(row.name, (item.live.get(row.name) ?? 0) + (row.raw_live ? 1 : 0));
+		item.packs += 1;
 
-		const account = (row.account ?? '').trim();
-		const steamCreator = (row.steam_creator ?? '').trim();
+		if (row.is_live) {
+			item.livePacks += 1;
+		}
+
+		const account = row.account;
+		const steamCreator = row.steam_creator;
+		const isLive = row.is_live;
 
 		// Перезалив не говорит о подписи ничего: страница чужая, и даже как
 		// подтверждение опечатки она не годится
@@ -179,10 +214,11 @@ export async function mergeAuthors() {
 		// чтобы не отбирать canon_account у ВК-авторов, выкладывающих паки
 		// на обе площадки (раздел 6.1 steam-workshop.md).
 		if (row.is_steam && !account) {
-			if (steamCreator) {
-				item.steamCreators.add(steamCreator);
-			} else {
-				item.steamCreators.add(`?${row.key}`);
+			const creatorKey = steamCreator || `?${row.key}`;
+			item.steamCreators.add(creatorKey);
+
+			if (isLive) {
+				item.liveSteamCreators.add(creatorKey);
 			}
 
 			continue;
@@ -190,19 +226,27 @@ export async function mergeAuthors() {
 
 		if (steamCreator) {
 			item.steamCreators.add(steamCreator);
+
+			if (isLive) {
+				item.liveSteamCreators.add(steamCreator);
+			}
 		}
 
 		// Пак, выложенный в ВК без адреса автора, аккаунтом не считается:
 		// неизвестность не должна связывать подписи между собой
-		if (account) {
-			item.accounts.add(account);
-		} else {
-			item.accounts.add(`?${row.key}`);
+		const accountKey = account || `?${row.key}`;
+		item.accounts.add(accountKey);
+
+		if (isLive) {
+			item.liveAccounts.add(accountKey);
 		}
 	}
 
 	/** Аккаунт -> подписи, которые нигде больше не встречаются. */
 	const byAccount = new Map();
+
+	/** Подписи, спасённые от чужого мёртвого/снятого пака: author_key -> живой URL ВК. */
+	const deadPoisonedVk = new Map();
 
 	/**
 	 * Аккаунт -> все подписи, встреченные на нём, включая те, что встречаются
@@ -214,18 +258,29 @@ export async function mergeAuthors() {
 	 */
 	const seenByAccount = new Map();
 
+	const effectiveAccounts = item => (item.liveAccounts.size > 0 ? item.liveAccounts : item.accounts);
+	const effectiveSteam = item => (item.liveSteamCreators.size > 0 ? item.liveSteamCreators : item.steamCreators);
+
 	for (const item of signatures.values()) {
+		// Системные заглушки (User, Я, Admin, Asus, PC…) не участвуют в обычном
+		// слиянии и опечатках — ими целиком занимается Контур 2 (author-splits.js)
+		if (isPlaceholderAuthor(item.key)) {
+			continue;
+		}
+
 		for (const account of item.seen) {
 			const all = seenByAccount.get(account) ?? [];
 			all.push(item);
 			seenByAccount.set(account, all);
 		}
 
-		if (item.accounts.size !== 1) {
+		const accounts = effectiveAccounts(item);
+
+		if (accounts.size !== 1) {
 			continue;
 		}
 
-		const account = [...item.accounts][0];
+		const account = [...accounts][0];
 
 		// Мнимый аккаунт «?подпись» — это «выложено без адреса»: собственный
 		// у каждой подписи, и слить он ничего не может
@@ -233,17 +288,31 @@ export async function mergeAuthors() {
 			continue;
 		}
 
+		// Аккаунт-агрегатор / «друг-выкладчик» (Контур 0) не сливает свои разные
+		// подписи в одного человека и не получает canon_account на чужие ники
+		if (multiUploaders.has(account)) {
+			continue;
+		}
+
+		if (item.liveAccounts.size === 1 && item.accounts.size > 1) {
+			deadPoisonedVk.set(item.key, account);
+		}
+
 		const known = byAccount.get(account) ?? [];
 		known.push(item);
 		byAccount.set(account, known);
 	}
 
-	const write = db.prepare('UPDATE pack_authors SET canon_key = ?, canon_name = ? WHERE author_key = ?');
-	const mark = db.prepare('UPDATE pack_authors SET canon_account = ? WHERE author_key = ?');
-	const markSteam = db.prepare('UPDATE pack_authors SET canon_steam = ? WHERE author_key = ?');
-	const reset = db.prepare('UPDATE pack_authors SET canon_key = author_key, canon_name = author WHERE canon_key <> author_key');
-	const unmark = db.prepare('UPDATE pack_authors SET canon_account = NULL WHERE canon_account IS NOT NULL');
-	const unmarkSteam = db.prepare('UPDATE pack_authors SET canon_steam = NULL WHERE canon_steam IS NOT NULL');
+	const write = database.prepare('UPDATE pack_authors SET canon_key = ?, canon_name = ? WHERE author_key = ?');
+	const mark = database.prepare('UPDATE pack_authors SET canon_account = ? WHERE author_key = ?');
+	const markSteam = database.prepare('UPDATE pack_authors SET canon_steam = ? WHERE author_key = ?');
+	const reset = database.prepare('UPDATE pack_authors SET canon_key = author_key, canon_name = author WHERE canon_key <> author_key');
+	const unmark = database.prepare('UPDATE pack_authors SET canon_account = NULL WHERE canon_account IS NOT NULL');
+	const unmarkSteam = database.prepare('UPDATE pack_authors SET canon_steam = NULL WHERE canon_steam IS NOT NULL');
+
+	database.exec('BEGIN');
+
+	try {
 
 	// Сначала всё возвращается к подписям, потом сливается заново. Иначе слияние,
 	// отменённое новыми паками (подпись встретилась у второго аккаунта), осталось
@@ -275,20 +344,27 @@ export async function mergeAuthors() {
 	// Первым проходом, до слияния по аккаунтам, и это важно: подпись, отданную
 	// сюда, второй проход трогать уже не должен, иначе он тут же перепишет
 	// её канон на свой (см. own ниже).
+	//
+	// Подписи, которые обе принадлежат этому же аккаунту (ownSet), здесь
+	// пропускаются: они и так сольются в один канон в проходе по byAccount ниже.
+	// Иначе опечатка приклеивалась к соседней подписи того же аккаунта, а та
+	// потом уезжала в главный canon_key — оставляя опечатку в отдельном каноне
+	// (13 самоконфликтов вроде Vipich / DimaVipich, _GuDviN_, Вонь 0к).
 	const aliased = new Set();
+	const vkAliasTwin = new Map();
 	let typos = 0;
 
 	for (const [account, group] of byAccount) {
+		const ownSet = new Set(group);
+
 		for (const item of group) {
-			// Крупнее, на том же аккаунте и всего на букву иначе. Многоаккаунтность
-			// второй подписи здесь не условие, а обычное положение дел: будь она
-			// тоже своя, обе и так уехали бы в один канон проходом ниже
 			const twin = (seenByAccount.get(account) ?? []).find(other => other !== item
-				&& other.packs > item.packs && nearDuplicate(item.key, other.key));
+				&& !ownSet.has(other) && other.packs > item.packs && nearDuplicate(item.key, other.key));
 
 			if (twin) {
 				write.run(twin.key, mainSpelling(twin), item.key);
 				aliased.add(item.key);
+				vkAliasTwin.set(item.key, twin);
 				typos++;
 
 				say('authors', `${mainSpelling(twin)}: ${item.key} — опечатка`);
@@ -297,21 +373,22 @@ export async function mergeAuthors() {
 	}
 
 	for (const [account, group] of byAccount) {
+		// Подписи, уже отданные своей опечаткой другому (многоаккаунтному) автору,
+		// не получают ни слияния, ни canon_account: иначе опечатка чужого ника
+		// отдала бы его canon_key через canon_account выложившему
+		const own = group.filter(item => !aliased.has(item.key));
+
 		// Номер страницы ВК, если он вообще есть. Ставится и одиночной подписи —
 		// сливать у неё нечего, а человек за ней стоит такой же настоящий,
 		// и подтверждать своё авторство он должен наравне со всеми
 		const number = accountNumber(account);
 
 		if (number) {
-			for (const item of group) {
+			for (const item of own) {
 				mark.run(number, item.key);
 				marked++;
 			}
 		}
-
-		// Подписи, уже отданные своей опечаткой другому человеку, из счёта вон:
-		// иначе слияние по аккаунту тут же увело бы их обратно
-		const own = group.filter(item => !aliased.has(item.key));
 
 		if (own.length < 2) {
 			continue;
@@ -337,8 +414,8 @@ export async function mergeAuthors() {
 	// ————— Steam-авторы: склейка подписей одного creator_id (ровно как для ВК) —————
 	//
 	// Все подписи, чьи одиночные паки выложены с одного аккаунта Мастерской Steam
-	// (steamCreators.size === 1) и не принадлежат ни одной странице ВК в одиночных
-	// паках (accounts.size === 0), сводятся к одному автору.
+	// (effectiveSteam.size === 1) и не принадлежат ни одной странице ВК в одиночных
+	// паках (effectiveAccounts.size === 0), сводятся к одному автору.
 	//
 	// К ВК-аккаунту Steam-подписи при этом НЕ примыкают: один перезалитый чужой
 	// ВК-пак в Мастерскую (зеркало в pack_steam) или случайное совпадение частого
@@ -351,21 +428,27 @@ export async function mergeAuthors() {
 	const seenBySteamCreator = new Map();
 
 	for (const item of signatures.values()) {
+		if (isPlaceholderAuthor(item.key)) {
+			continue;
+		}
+
 		for (const creator of item.steamSeen) {
 			const all = seenBySteamCreator.get(creator) ?? [];
 			all.push(item);
 			seenBySteamCreator.set(creator, all);
 		}
 
-		if (item.accounts.size > 0 || aliased.has(item.key)) {
+		if (effectiveAccounts(item).size > 0 || aliased.has(item.key)) {
 			continue;
 		}
 
-		if (item.steamCreators.size !== 1) {
+		const steams = effectiveSteam(item);
+
+		if (steams.size !== 1) {
 			continue;
 		}
 
-		const creator = [...item.steamCreators][0];
+		const creator = [...steams][0];
 
 		if (creator.startsWith('?')) {
 			continue;
@@ -383,13 +466,15 @@ export async function mergeAuthors() {
 	let steamMarked = 0;
 
 	for (const [creator, group] of bySteamCreator) {
+		const ownSet = new Set(group);
+
 		for (const item of group) {
 			const twin = (seenBySteamCreator.get(creator) ?? []).find(other => other !== item
-				&& other.packs > item.packs && nearDuplicate(item.key, other.key));
+				&& !ownSet.has(other) && other.packs > item.packs && nearDuplicate(item.key, other.key));
 
 			if (twin) {
 				// Если двойник уже сведён в ВК-проходе, берём его текущий канон
-				const twinRow = db.prepare('SELECT canon_key, canon_name FROM pack_authors WHERE author_key = ? LIMIT 1').get(twin.key);
+				const twinRow = database.prepare('SELECT canon_key, canon_name FROM pack_authors WHERE author_key = ? LIMIT 1').get(twin.key);
 				write.run(twinRow?.canon_key ?? twin.key, twinRow?.canon_name ?? mainSpelling(twin), item.key);
 				steamAliased.add(item.key);
 				steamAliasTwin.set(item.key, twin);
@@ -403,20 +488,9 @@ export async function mergeAuthors() {
 		const own = group.filter(item => !steamAliased.has(item.key));
 
 		// Строгое правило для canon_steam: метку получают только чистые Steam-подписи
-		// (accounts.size === 0 && steamCreators.size === 1).
-		// Опечатка из steamAliased получает метку, только если её двойник — тоже чистая
-		// Steam-подпись того же creator_id: иначе опечатка чужого или многоаккаунтного
-		// автора отдала бы его canon_key через canon_steam
+		// (effectiveAccounts.size === 0 && effectiveSteam.size === 1) и не опечатки чужих ников
 		if (/^7656\d{13}$/.test(creator)) {
-			for (const item of group) {
-				if (steamAliased.has(item.key)) {
-					const twin = steamAliasTwin.get(item.key);
-
-					if (!twin || twin.accounts.size > 0 || twin.steamCreators.size !== 1 || !twin.steamCreators.has(creator)) {
-						continue;
-					}
-				}
-
+			for (const item of own) {
 				markSteam.run(creator, item.key);
 				steamMarked++;
 			}
@@ -440,12 +514,115 @@ export async function mergeAuthors() {
 		say('authors', `${best} (Steam): ${own.map(item => item.key).join(', ')}`);
 	}
 
+	// Транзитивное выравнивание опечаток: если двойник был сведён в другом
+	// проходе, опечатка обязана указывать на его итоговый canon_key и canon_name
+	const readCanon = database.prepare('SELECT canon_key, canon_name FROM pack_authors WHERE author_key = ? LIMIT 1');
+
+	for (const [key, twin] of [...vkAliasTwin, ...steamAliasTwin]) {
+		const target = readCanon.get(twin.key);
+
+		if (target?.canon_key) {
+			write.run(target.canon_key, target.canon_name ?? mainSpelling(twin), key);
+		}
+	}
+
+	// Справочники единственных уникальных профилей каждого не-агрегаторского аккаунта
+	// (ВК и Steam) — нужны Контуру 2 для поглощения заглушек (User/Я/Admin → Валерия,
+	// vet4inka, Йя…) и одиночных паков под голым личным именем (Александр → Александр Блюм)
+	const uniqueProfileByVk = new Map();
+
+	for (const [account, group] of byAccount) {
+		const own = group.filter(item => !aliased.has(item.key) && !isCommonFirstName(item.key) && item.livePacks > 0);
+
+		if (own.length === 0) {
+			continue;
+		}
+
+		const target = readCanon.get(own[0].key);
+
+		if (target?.canon_key) {
+			uniqueProfileByVk.set(account, {
+				canonKey: target.canon_key,
+				canonName: target.canon_name,
+				packs: own.reduce((sum, item) => sum + item.livePacks, 0),
+				keys: own.map(item => item.key),
+			});
+		}
+	}
+
+	const uniqueProfileBySteam = new Map();
+
+	for (const [creator, group] of bySteamCreator) {
+		const own = group.filter(item => !steamAliased.has(item.key) && !isCommonFirstName(item.key) && item.livePacks > 0);
+
+		if (own.length === 0) {
+			continue;
+		}
+
+		const target = readCanon.get(own[0].key);
+
+		if (target?.canon_key) {
+			uniqueProfileBySteam.set(creator, {
+				canonKey: target.canon_key,
+				canonName: target.canon_name,
+				packs: own.reduce((sum, item) => sum + item.livePacks, 0),
+			});
+		}
+	}
+
+	// Контуры 1 и 2: защита единых авторов (S1–S5), поглощение/изоляция заглушек,
+	// разделение тёзок по ВК и Steam (см. src/indexer/author-splits.js)
+	const splitStats = resolveAuthorSplits({
+		database,
+		packRows,
+		multiUploaders,
+		uniqueProfileByVk,
+		uniqueProfileBySteam,
+		accountNumber,
+	});
+
+	// Чужие мёртвые/снятые паки у подписей из deadPoisonedVk отводим на свой
+	// служебный canon_key с canon_account = NULL: они не появляются в живой
+	// выдаче, не загрязняют myNameChoices (canon_account у живого канона остаётся
+	// единым) и не отдают чужой мёртвый пак живому автору
+	if (deadPoisonedVk.size > 0) {
+		const findForeignDead = database.prepare(`
+			SELECT a.package_id AS package_id, p.vk_author_url AS account
+			FROM pack_authors a JOIN packages p ON p.id = a.package_id
+			WHERE a.author_key = ?
+				AND p.status <> 'copy'
+				AND (p.status <> 'ok' OR CAST(COALESCE(p.copy_of, p.id) AS TEXT) IN (SELECT value FROM json_each(?)))
+				AND TRIM(COALESCE(p.vk_author_url, '')) <> ?
+		`);
+		const detachRow = database.prepare(`
+			UPDATE pack_authors
+			SET canon_key = ?, canon_account = NULL, canon_steam = NULL
+			WHERE package_id = ? AND author_key = ?
+		`);
+		const hiddenJson = JSON.stringify(hidden);
+
+		for (const [key, liveAccount] of deadPoisonedVk) {
+			for (const row of findForeignDead.all(key, hiddenJson, liveAccount)) {
+				const otherNum = accountNumber(row.account);
+				detachRow.run(`${key}#vk:${otherNum || 'dead'}`, row.package_id, key);
+			}
+		}
+
+		say('authors', `защищено от чужих мёртвых/снятых паков: ${deadPoisonedVk.size}`);
+	}
+
 	// Последним, когда люди уже сведены и страницы ВК проставлены: выбор ника
 	// проверяется ровно по ним (см. CHOSEN_NAMES_SQL в src/author-names.js).
 	// Без этого шага каждая ночь возвращала бы автору имя по счёту паков,
 	// а выкладка следом — снова выбранное, и строки подписей ездили бы наверх
 	// туда и обратно
-	const chosen = db.prepare(APPLY_CHOSEN_NAMES_SQL).run().changes;
+	const chosen = database.prepare(APPLY_CHOSEN_NAMES_SQL).run().changes;
+
+	if (dryRun) {
+		database.exec('ROLLBACK');
+	} else {
+		database.exec('COMMIT');
+	}
 
 	say('authors', `подписей ${signatures.size}; сведено ${merged} лишних к ${people} авторам `
 		+ `(паки выложены с одной страницы ВК)`
@@ -453,6 +630,12 @@ export async function mergeAuthors() {
 		+ `; опечаток ${typos}; с номером страницы ${marked}`
 		+ `${steamMarked ? `; с SteamID ${steamMarked}` : ''}; `
 		+ `строк с ником, выбранным автором, ${chosen}`);
+
+	return { multiUploaders, splitStats };
+	} catch (error) {
+		database.exec('ROLLBACK');
+		throw error;
+	}
 }
 
 /** Написания подписи с двумя счётчиками: сколько паков всего и сколько живых. */

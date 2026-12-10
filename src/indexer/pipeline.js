@@ -13,7 +13,7 @@ import { isSteamTransientError, openSteamPack, SteamGoneError } from '../steam/s
 import { limit, outOfTime } from './options.js';
 import { track } from './progress.js';
 import { isRunning, STEPS } from './steps.js';
-import { markPackSteamState, updateFailed, updateUrl } from './store.js';
+import { markPackSteamState, readBurialState, restoreBuried, updateFailed, updateUrl } from './store.js';
 
 const readSteamManifest = db.prepare('SELECT steam_id, hcontent, state FROM pack_steam WHERE package_id = ?');
 
@@ -186,6 +186,7 @@ export async function withFreshUrl(row, action) {
 			vkStaleHits.delete(row.id);
 		}
 
+		vkDeadStreak = 0;
 		return result;
 	} catch (error) {
 		const refreshable = error instanceof DeadLinkError || error instanceof StaleLinkError;
@@ -204,6 +205,7 @@ export async function withFreshUrl(row, action) {
 					vkStaleHits.delete(row.id);
 				}
 
+				vkDeadStreak = 0;
 				return result;
 			}
 		}
@@ -292,33 +294,105 @@ export async function withPackArchive(row, action) {
  *
  * @returns {boolean} похоронен ли пак
  */
-const BURY_LIMIT = 100;
+// Пороги похорон: для ВК они строгие и с откатом всей пачки, потому что ВК
+// отвечает тем же «200 text/html», когда ему надоели наши запросы. Прежний
+// порог в 100 штук без отката каждую ночь расстреливал до 100 живых паков
+// за минуту (1–9 декабря 2026 так легли больше 400 живых паков подряд).
+//
+// Как только набирается больше VK_BURY_LIMIT за запуск ИЛИ VK_DEAD_STREAK_LIMIT
+// подряд без единого успешного открытия архива ВК — значит, ВК перешёл в отказ:
+// похороны ВК в этом запуске останавливаются, а все уже похороненные в этот
+// запуск ВК-паки откатываются обратно в свой прежний статус.
+const VK_BURY_LIMIT = 15;
+const VK_DEAD_STREAK_LIMIT = 6;
+const STEAM_BURY_LIMIT = 100;
 
-let buried = 0;
-let buryStopped = false;
+let vkBuried = 0;
+let vkDeadStreak = 0;
+let vkBuryStopped = false;
+const vkBuriedLog = [];
 
-export function buryDeadLink(row, error) {
-	if (!(error instanceof DeadLinkError || error instanceof SteamGoneError)) {
-		return false;
-	}
+let steamBuried = 0;
+let steamBuryStopped = false;
 
-	if (buried >= BURY_LIMIT) {
-		if (!buryStopped) {
-			buryStopped = true;
-			console.error(`[обход] мёртвых ссылок за один запуск больше ${BURY_LIMIT} — `
-				+ 'это не удалённые паки, а отказ источника отдавать файлы. Больше никого не хороню; '
-				+ 'кто и правда удалён, дождётся следующей ночи.');
+/** Перешёл ли ВК в режим массового отказа HTML в этом запуске. */
+export const isVkBuryStopped = () => vkBuryStopped;
+
+function rollbackVkBurials(reason) {
+	vkBuryStopped = true;
+	const count = vkBuriedLog.length;
+
+	if (count > 0) {
+		db.exec('BEGIN');
+
+		try {
+			for (const item of vkBuriedLog) {
+				restoreBuried.run(item.status, item.error, item.indexedAt, item.id);
+			}
+
+			db.exec('COMMIT');
+		} catch (rollbackError) {
+			db.exec('ROLLBACK');
+			throw rollbackError;
 		}
 
+		vkBuriedLog.length = 0;
+	}
+
+	console.error(`[обход] ${reason} — это не удалённые паки, а отказ ВК отдавать файлы. `
+		+ `${count > 0 ? `Откатил ${count} похорон этого запуска и больше` : 'Больше'} никого не хороню; `
+		+ 'кто и правда удалён, дождётся следующей ночи.');
+}
+
+export function buryDeadLink(row, error) {
+	if (error instanceof SteamGoneError) {
+		if (steamBuried >= STEAM_BURY_LIMIT) {
+			if (!steamBuryStopped) {
+				steamBuryStopped = true;
+				console.error(`[обход] мёртвых ссылок Steam за один запуск больше ${STEAM_BURY_LIMIT} — `
+					+ 'больше никого не хороню; кто и правда удалён, дождётся следующей ночи.');
+			}
+
+			return false;
+		}
+
+		steamBuried++;
+		updateFailed.run('dead', error.message, Date.now(), row.id);
+
+		if (isSteamPack(row)) {
+			markPackSteamState.run('dead', Date.now(), row.id);
+		}
+
+		return true;
+	}
+
+	if (!(error instanceof DeadLinkError)) {
 		return false;
 	}
 
-	buried++;
-	updateFailed.run('dead', error.message, Date.now(), row.id);
-
-	if (isSteamPack(row)) {
-		markPackSteamState.run('dead', Date.now(), row.id);
+	if (vkBuryStopped) {
+		return false;
 	}
 
+	vkBuried++;
+	vkDeadStreak++;
+
+	if (vkDeadStreak >= VK_DEAD_STREAK_LIMIT) {
+		rollbackVkBurials(`${vkDeadStreak} мёртвых ссылок ВК подряд без единого успешного открытия`);
+		return false;
+	}
+
+	if (vkBuried > VK_BURY_LIMIT) {
+		rollbackVkBurials(`мёртвых ссылок ВК за один запуск больше ${VK_BURY_LIMIT}`);
+		return false;
+	}
+
+	const prev = readBurialState.get(row.id);
+
+	if (prev && prev.status !== 'dead') {
+		vkBuriedLog.push({ id: row.id, status: prev.status, error: prev.error, indexedAt: prev.indexed_at });
+	}
+
+	updateFailed.run('dead', error.message, Date.now(), row.id);
 	return true;
 }

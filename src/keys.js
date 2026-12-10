@@ -10,6 +10,11 @@
 // не изменилось: как импортировали packKey из db.js, так и импортируем.
 
 import { CHOSEN_NAMES_SQL } from './author-names.js';
+import { PLACEHOLDER_AUTHORS } from './author-disambig.js';
+
+const PLACEHOLDER_SQL_IN = [...PLACEHOLDER_AUTHORS]
+	.map(key => `'${key.replace(/'/g, "''")}'`)
+	.join(', ');
 
 export function jsonOrDefault(value, fallback) {
 	if (value === null || value === undefined) {
@@ -322,6 +327,33 @@ export function splitAuthors(authors) {
 }
 
 /**
+ * Определить canon_key для подписи `authorKey` на паке `packageId`.
+ *
+ * Для ~92% базы подпись однозначно задаёт человека (`aliases` или сам `authorKey`
+ * в карте `counts`). Для разделённых тёзок (`splits` из `/author-splits.txt`)
+ * точный человек берётся по паре `packageId + authorKey`.
+ */
+export function resolveAuthorCanon(counts, authorKey, packageId = null) {
+	if (!authorKey) {
+		return '';
+	}
+
+	if (packageId != null && counts?.splits?.size > 0) {
+		const exact = counts.splits.get(`${packageId}\0${authorKey}`);
+
+		if (exact) {
+			return exact;
+		}
+	}
+
+	if (counts?.aliases?.has(authorKey)) {
+		return counts.aliases.get(authorKey);
+	}
+
+	return authorKey;
+}
+
+/**
  * Подписи пака — по людям, а не по написаниям.
  *
  * Разные написания одного человека сведены в базе к одному канону (см.
@@ -334,29 +366,28 @@ export function splitAuthors(authors) {
  * оно же — двадцать раз через запятую, до обрезки по длине.
  *
  * Поэтому человек в списке остаётся один, первым своим написанием. Остальные
- * его написания не теряются, а едут при нём (keys): по ним стоит галочка
- * автора и узнаётся свой пак, и потеряй их — подтверждённый автор, подписавший
- * файл вторым своим ником, остался бы без галочки.
+ * его написания не теряются, а едут при нём (keys): по ним проверяется защита
+ * от самозванцев Steam, а по `canonKey` — счётчик паков, ссылка, галочка
+ * автора, «Мои паки» и чёрный список.
  *
  * @param {string[]} written подписи из файла, уже разобранные (см. splitAuthors)
  * @param {Map<string, {name?: string, slug?: string}>} counts готовый счёт паков
- *   по подписям: из него берутся канон-имя и кусок адреса страницы автора
- * @returns {Array<{key: string, name: string, keys: string[]}>} по человеку
- *   в строке: ключ первого написания, показываемое имя и все его написания
+ *   по canon_key (с опциональными `.aliases` и `.splits`)
+ * @param {number|string|null} packageId номер пака для точного разбора разделённых тёзок
+ * @returns {Array<{key: string, canonKey: string, name: string, keys: string[]}>}
  */
-export function mergeWrittenAuthors(written, counts) {
+export function mergeWrittenAuthors(written, counts, packageId = null) {
 	const people = [];
 	const at = new Map();
 
 	for (const author of written ?? []) {
 		const key = buildAuthorKey(author);
-		const found = counts?.get(key);
+		const canonKey = resolveAuthorCanon(counts, key, packageId);
+		const found = counts?.get(canonKey) ?? counts?.get(key);
 		const name = found?.name || author;
-		// Один человек — это либо одна страница автора, либо одно показываемое
-		// имя. Кусок адреса надёжнее: имена «Кот» и «кот» на странице одни и те
-		// же, а вот у автора без своей страницы его нет вовсе, и тогда сверяются
-		// имена — тем же правилом, каким считается ключ подписи
-		const mark = found?.slug || buildAuthorKey(name) || key;
+		// Один человек — это один canon_key (или одна страница автора, если передан
+		// старый счёт по подписям); если автора нет в карте вовсе — сверяем имя
+		const mark = found ? (found.canon || canonKey || found.slug) : (buildAuthorKey(name) || key);
 		const same = at.get(mark);
 
 		if (same) {
@@ -364,7 +395,7 @@ export function mergeWrittenAuthors(written, counts) {
 			continue;
 		}
 
-		const person = { key, name, keys: [key] };
+		const person = { key, canonKey: found?.canon || canonKey, name, keys: [key] };
 		at.set(mark, person);
 		people.push(person);
 	}
@@ -482,7 +513,8 @@ export const AUTHOR_NAME_SQL = `
 		SELECT a.canon_key AS k, a.author AS name,
 			ROW_NUMBER() OVER (
 				PARTITION BY a.canon_key
-				ORDER BY COUNT(*) DESC, LENGTH(a.author) ASC, a.author ASC
+				ORDER BY CASE WHEN a.author_key IN (${PLACEHOLDER_SQL_IN}) THEN 1 ELSE 0 END ASC,
+					COUNT(*) DESC, LENGTH(a.author) ASC, a.author ASC
 			) AS rn
 		FROM pack_authors a JOIN packages p ON p.id = a.package_id
 		WHERE p.status = 'ok'

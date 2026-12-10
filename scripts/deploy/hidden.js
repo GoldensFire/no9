@@ -40,6 +40,15 @@ export const REUPLOAD_PACKS_FILE = path.join(root, '.wrangler', 'reupload-packs.
  */
 const NOT_BY_AUTHOR = /самозван|дублик|перезалив/i;
 
+/** Ключи снятых с публикации паков из последней привезённой копии. Нет файла — пусто. */
+export function readHiddenPacks() {
+	try {
+		return JSON.parse(fs.readFileSync(HIDDEN_PACKS_FILE, 'utf8')).map(String);
+	} catch {
+		return [];
+	}
+}
+
 /** Ключи из последней привезённой копии списка. Нет файла — пусто. */
 export function readReuploadPacks() {
 	try {
