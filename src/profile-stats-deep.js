@@ -13,6 +13,7 @@
 
 import { jsonOrDefault } from './keys.js';
 import { GENRES, OTHER_KINDS, ORIGINS, DECADE_MIN, TOPICS } from './names.js';
+import { settings } from './settings.js';
 import { packSlug } from './slug.js';
 import { groupAuthorSeries, seriesKey, seriesNumber } from './series.js';
 import { resolvePackDuration, durationBucketOf, emptyDurationBuckets } from './profile-stats.js';
@@ -1056,46 +1057,119 @@ export function computeAuthorDeep(facts, durationsMap = null, { steamByPack = nu
 	};
 }
 
-const LEGACY_VIDEO_CODECS = new Set(['hevc', 'av1', 'wmv', 'mpeg4', 'mjpeg', 'theora', 'vp6', 'h263']);
+// HEVC и AV1 намеренно не считаются минусом: это современные эффективные кодеки сжатия.
+const LEGACY_VIDEO_CODECS = new Set(['wmv', 'mpeg4', 'mjpeg', 'theora', 'vp6', 'h263']);
 const LEGACY_CONTAINERS = new Set(['avi', 'wmv', 'flv', 'mkv', 'mov']);
 const LEGACY_AUDIO = new Set(['wav', 'flac', 'wma', 'aiff']);
 const LEGACY_IMAGES = new Set(['bmp', 'tiff', 'tif', 'heic']);
 
 /**
  * Технические подсказки для приватного «Кабинета автора» (только владельцу!).
+ * Опирается на те же минусы качества, что и сайт (src/settings.js, src/content.js),
+ * плюс проверки на чрезмерно тяжёлые одиночные фото (> 1 МБ) и видео (> 10 МБ).
  * Строго без media_offsite, без hyx_files и без чужого blacklist.
  */
 export function computeAuthorCabinetHints(packRows) {
 	const hints = [];
+	const repeatWarnPct = settings.repeatWarnShare * 100;
+	const repeatAlarmPct = settings.repeatAlarmShare * 100;
+	const specialWarnPct = settings.specialWarnShare * 100;
+	const specialAlarmPct = settings.specialAlarmShare * 100;
 
 	for (const pack of packRows ?? []) {
 		const issues = [];
 
-		if (pack.repeatPct !== null && pack.repeatPct >= 15) {
+		// 1. Повышенные повторы франшиз (пороги сайта: 10% / 20%)
+		if (pack.repeatPct !== null && pack.repeatPct >= repeatWarnPct) {
 			issues.push({
 				kind: 'repeats',
-				severity: pack.repeatPct >= 25 ? 'warn' : 'info',
+				severity: pack.repeatPct >= repeatAlarmPct ? 'warn' : 'info',
 				text: `Повышенные повторы внутри пака (${pack.repeatPct}%)`,
 			});
 		}
 
-		if (!pack.steamId) {
+		// 2. Слишком много спецвопросов (пороги сайта: 5% / 15%)
+		if (pack.specialCount > 0 && pack.questions > 0) {
+			const specialPct = round1((pack.specialCount / pack.questions) * 100);
+
+			if (specialPct >= specialWarnPct) {
+				issues.push({
+					kind: 'specials',
+					severity: specialPct >= specialAlarmPct ? 'warn' : 'info',
+					text: `Много спецвопросов (${specialPct}%, ${pack.specialCount} шт.)`,
+				});
+			}
+		}
+
+		// 3. Слишком долгое медиа (пороги сайта: среднее 30 с / 45 с, макс. 45 с)
+		const mediaAvg = Number.isFinite(pack.mediaAvg) ? pack.mediaAvg : null;
+		const mediaMax = Number.isFinite(pack.mediaMax) ? pack.mediaMax : null;
+
+		if (mediaAvg !== null && mediaAvg >= settings.mediaWarnSeconds) {
+			const avgSec = Math.round(mediaAvg);
+			const maxPart = mediaMax !== null && Math.round(mediaMax) > avgSec ? `, макс. ${Math.round(mediaMax)} с` : '';
 			issues.push({
-				kind: 'no_steam',
+				kind: 'long_media',
+				severity: mediaAvg >= settings.mediaAlarmSeconds ? 'warn' : 'info',
+				text: `Долгое медиа (в среднем ${avgSec} с${maxPart})`,
+			});
+		} else if (mediaMax !== null && mediaMax >= settings.mediaAlarmSeconds) {
+			issues.push({
+				kind: 'long_media',
+				severity: 'warn',
+				text: `Слишком длинный медиафайл (макс. ${Math.round(mediaMax)} с)`,
+			});
+		}
+
+		// 4. Нет обложки пака (как FLAW.noLogo в src/content.js)
+		if (pack.hasLogo === false) {
+			issues.push({
+				kind: 'no_logo',
 				severity: 'info',
-				text: 'Нет привязки к Мастерской Steam',
+				text: 'Нет обложки пака',
 			});
 		}
 
-		if (pack.sizeMb !== null && (pack.sizeMb >= 80 || (pack.kbPerQuestion !== null && pack.kbPerQuestion >= 700))) {
+		// 5. Совпадения вопросов с другими паками
+		if (pack.plagiarismKind === 'pack' || pack.plagiarismKind === 'compiled' || pack.plagiarismKind === 'partial') {
+			const qText = pack.plagiarismQuestions > 0 ? ` (${pack.plagiarismQuestions} вопр.)` : '';
 			issues.push({
-				kind: 'heavy',
-				severity: pack.sizeMb >= 120 ? 'warn' : 'info',
-				text: `Тяжёлый архив (${pack.sizeMb} МБ${pack.kbPerQuestion ? `, ~${pack.kbPerQuestion} КБ/вопр.` : ''})`,
+				kind: 'plagiarism',
+				severity: 'warn',
+				text: `Заметная доля совпадений с другими паками${qText}`,
+			});
+		} else if (pack.plagiarismKind === 'trace' && pack.plagiarismQuestions > 0) {
+			issues.push({
+				kind: 'plagiarism',
+				severity: 'info',
+				text: `Есть совпадения вопросов с другими паками (${pack.plagiarismQuestions} вопр.)`,
 			});
 		}
 
+		// 6. Тяжёлые одиночные файлы (фото > 1 МБ, видео > 10 МБ) и устаревшие форматы
 		if (pack.formats && typeof pack.formats === 'object') {
+			const bigImg = pack.formats.bigImages;
+
+			if (bigImg && bigImg.count > 0) {
+				const maxMb = round1((Number(bigImg.maxBytes) || 0) / (1024 * 1024));
+				issues.push({
+					kind: 'big_image',
+					severity: bigImg.maxBytes >= 3 * 1024 * 1024 || bigImg.count >= 5 ? 'warn' : 'info',
+					text: `Есть фото тяжелее 1 МБ (${bigImg.count} шт.${maxMb > 0 ? `, макс. ${maxMb} МБ` : ''})`,
+				});
+			}
+
+			const bigVid = pack.formats.bigVideos;
+
+			if (bigVid && bigVid.count > 0) {
+				const maxMb = round1((Number(bigVid.maxBytes) || 0) / (1024 * 1024));
+				issues.push({
+					kind: 'big_video',
+					severity: bigVid.maxBytes >= 25 * 1024 * 1024 || bigVid.count >= 3 ? 'warn' : 'info',
+					text: `Есть видео тяжелее 10 МБ (${bigVid.count} шт.${maxMb > 0 ? `, макс. ${maxMb} МБ` : ''})`,
+				});
+			}
+
 			const bad = [];
 
 			for (const codec of Object.keys(pack.formats.video ?? {})) {
@@ -1118,16 +1192,26 @@ export function computeAuthorCabinetHints(packRows) {
 				issues.push({
 					kind: 'formats',
 					severity: 'info',
-					text: `Неоптимальные или редкие медиаформаты: ${[...new Set(bad)].slice(0, 4).join(', ')}`,
+					text: `Устаревшие или несжатые медиаформаты: ${[...new Set(bad)].slice(0, 4).join(', ')}`,
 				});
 			}
 		}
 
+		// 7. Заметный отвал к последнему раунду
 		if (pack.lastRegRetention !== null && pack.lastRegRetention < 55 && pack.games >= 50) {
 			issues.push({
 				kind: 'dropoff',
 				severity: pack.lastRegRetention < 40 ? 'warn' : 'info',
 				text: `Заметный отвал к последнему раунду (${pack.lastRegRetention}% доходят от Р1)`,
+			});
+		}
+
+		// 8. Нет привязки к Мастерской Steam
+		if (!pack.steamId) {
+			issues.push({
+				kind: 'no_steam',
+				severity: 'info',
+				text: 'Нет привязки к Мастерской Steam',
 			});
 		}
 

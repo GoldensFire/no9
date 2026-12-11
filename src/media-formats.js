@@ -262,31 +262,61 @@ const add = (counts, key) => {
 	counts[key] = (counts[key] ?? 0) + 1;
 };
 
+/** Пороги тяжёлых одиночных файлов для техподсказок кабинета автора. */
+const BIG_IMAGE_BYTES = 1024 * 1024;
+const BIG_VIDEO_BYTES = 10 * 1024 * 1024;
+
 /**
- * Форматы медиа в паке, счётом по файлам.
+ * Форматы медиа в паке, счётом по файлам, плюс число и максимум
+ * чрезмерно тяжёлых одиночных картинок (> 1 МБ) и видео (> 10 МБ).
  *
  * @param {object} archive открытый архив (см. openRemoteZip в src/zip.js)
- * @returns {Promise<{images: object, audio: object, containers: object, video: object}>}
+ * @returns {Promise<{images: object, audio: object, containers: object, video: object, bigImages?: {count: number, maxBytes: number}, bigVideos?: {count: number, maxBytes: number}}>}
  *          { jpg: 120, webp: 3 } и так далее; у video — кодеки, у containers —
  *          в чём они лежат. Пустой объект — таких файлов в паке нет
  */
 export async function measureFormats(archive) {
 	const formats = { images: {}, audio: {}, containers: {}, video: {} };
 	const videos = [];
+	const bigImages = { count: 0, maxBytes: 0 };
+	const bigVideos = { count: 0, maxBytes: 0 };
 
 	for (const entry of archive.entries) {
 		const name = plainName(entry.name);
 		const extension = extensionOf(name);
 		const kind = mediaKind(name);
+		const fileSize = Number(entry.size) || Number(entry.compressedSize) || 0;
 
 		if (kind === 'audio') {
 			add(formats.audio, AUDIO[extension] ?? extension);
 		} else if (kind === 'video') {
 			add(formats.containers, CONTAINERS[extension] ?? extension);
 			videos.push(entry);
+
+			if (fileSize > BIG_VIDEO_BYTES) {
+				bigVideos.count++;
+				if (fileSize > bigVideos.maxBytes) {
+					bigVideos.maxBytes = fileSize;
+				}
+			}
 		} else if (IMAGES[extension]) {
 			add(formats.images, IMAGES[extension]);
+
+			if (fileSize > BIG_IMAGE_BYTES) {
+				bigImages.count++;
+				if (fileSize > bigImages.maxBytes) {
+					bigImages.maxBytes = fileSize;
+				}
+			}
 		}
+	}
+
+	if (bigImages.count > 0) {
+		formats.bigImages = bigImages;
+	}
+
+	if (bigVideos.count > 0) {
+		formats.bigVideos = bigVideos;
 	}
 
 	if (videos.length === 0) {
