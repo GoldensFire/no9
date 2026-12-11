@@ -56,6 +56,7 @@ import { askRows, pour, purgeVpsCache } from './deploy/d1.js';
 import { addMissingColumns } from './deploy/columns.js';
 import { forgetDrifted } from './deploy/drift.js';
 import { pullAuthorNames, pushAuthorNames } from './deploy/author-names.js';
+import { pullAuthorRules } from './deploy/author-rules.js';
 import { pullHiddenPacks } from './deploy/hidden.js';
 import { pullCommunityStats } from './deploy/community-stats.js';
 import { createMoveTriggers } from './deploy/moves.js';
@@ -196,13 +197,20 @@ async function main() {
 	// так, как он выбрал (см. scripts/deploy/author-names.js). До выгрузки
 	// базы — по той же причине: строки подписей с новым именем уезжают наверх
 	// ею же
-	console.log('\n───── Ники авторов ─────');
+	console.log('\n───── Ники и правила авторов ─────');
 	await pullAuthorNames();
+	const authorRulesSync = await pullAuthorRules();
 
 	// Снятые с публикации паки — туда же и по той же причине: готовые числа
 	// (prebuilt.json, author-packs.txt, место автора в рейтинге) считает сборка,
 	// и снятые она считать не должна (см. openLibrary в scripts/build-web.js)
 	await pullHiddenPacks();
+
+	// Если ручные правила авторов в D1 обновились, сразу пересводим pack_authors
+	// до сборки статики и выгрузки D1, не дожидаясь ночного обхода
+	if (authorRulesSync.changed) {
+		run('node', ['--no-warnings', '-e', "import { mergeAuthors } from './src/indexer/authors.js'; await mergeAuthors({ pull: false });"]);
+	}
 
 	// Снимок стримов Twitch/YouTube и активности посетителей — для сборки /stats
 	// без единого чтения D1 в рантайме (см. scripts/deploy/community-stats.js).

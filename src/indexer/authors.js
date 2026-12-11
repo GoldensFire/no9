@@ -9,7 +9,9 @@
 import { db } from '../db.js';
 import { APPLY_CHOSEN_NAMES_SQL } from '../author-names.js';
 import { perPackGames } from '../keys.js';
-import { isCommonFirstName, isPlaceholderAuthor } from '../author-disambig.js';
+import { isCommonFirstName, isPlaceholderAuthor, isSplitCanonKey } from '../author-disambig.js';
+import { splitAccountSteamId, splitAccountVkUrl } from '../author-rules.js';
+import { pullAuthorRules, readAuthorRules } from '../../scripts/deploy/author-rules.js';
 import { pullHiddenPacks, readHiddenPacks, readReuploadPacks } from '../../scripts/deploy/hidden.js';
 import { detectMultiUploaders, resolveAuthorSplits } from './author-splits.js';
 import { say } from './progress.js';
@@ -104,10 +106,12 @@ import { say } from './progress.js';
 export async function mergeAuthors({ database = db, pull = true, dryRun = false } = {}) {
 	if (pull) {
 		await pullHiddenPacks();
+		await pullAuthorRules({ database });
 	}
 
 	const reuploads = readReuploadPacks();
 	const hidden = readHiddenPacks();
+	const authorRules = readAuthorRules(database);
 
 	// Построчная выборка по pack_authors + packages + pack_steam + stats:
 	// одна выборка питает и сводку по подписям (signatures), и Контуры 0–2
@@ -150,8 +154,29 @@ export async function mergeAuthors({ database = db, pull = true, dryRun = false 
 		games: perPackGames(row.started_games, row.stats_twins),
 	}));
 
-	// Контур 0: ВК-аккаунты-агрегаторы / «друзья-выкладчики» не сливают чужие подписи в одного человека
+	// Контур 0: ВК-аккаунты-агрегаторы / «друзья-выкладчики» не сливают чужие подписи в одного человека.
+	// Ручные правила split_account из Контура 3 подмешиваются сюда же, до слияний по аккаунту.
 	const multiUploaders = detectMultiUploaders(packRows);
+	const forcedSplitSteam = new Set();
+
+	for (const rule of authorRules) {
+		if (rule.kind !== 'split_account') {
+			continue;
+		}
+
+		const vkUrl = splitAccountVkUrl(rule.sourceKey);
+
+		if (vkUrl) {
+			multiUploaders.add(vkUrl);
+			continue;
+		}
+
+		const steamId = splitAccountSteamId(rule.sourceKey);
+
+		if (steamId) {
+			forcedSplitSteam.add(steamId);
+		}
+	}
 
 	/**
 	 * Подпись -> {написания, из них живые, аккаунты одиночных паков ВК (живые и все),
@@ -450,7 +475,7 @@ export async function mergeAuthors({ database = db, pull = true, dryRun = false 
 
 		const creator = [...steams][0];
 
-		if (creator.startsWith('?')) {
+		if (creator.startsWith('?') || forcedSplitSteam.has(creator)) {
 			continue;
 		}
 
@@ -611,12 +636,117 @@ export async function mergeAuthors({ database = db, pull = true, dryRun = false 
 		say('authors', `защищено от чужих мёртвых/снятых паков: ${deadPoisonedVk.size}`);
 	}
 
+	// Контур 3 (часть 1 — merge): ручное сведение профилей по author_rules
+	// (например, «lord_buba» → «lord» для паков одного автора, выложенных
+	// через аккаунт-агрегатор друга). Выполняется до APPLY_CHOSEN_NAMES_SQL.
+	const mergeRules = authorRules.filter(rule => rule.kind === 'merge' && rule.sourceKey && rule.targetKey);
+	let ruleMerges = 0;
+
+	if (mergeRules.length > 0) {
+		const rawTargets = new Map(mergeRules.map(rule => [rule.sourceKey, rule.targetKey]));
+		const resolveTarget = key => {
+			let cur = key;
+			const visited = new Set([cur]);
+
+			while (rawTargets.has(cur)) {
+				const next = rawTargets.get(cur);
+
+				if (!next || visited.has(next)) {
+					break;
+				}
+
+				visited.add(next);
+				cur = next;
+			}
+
+			return cur;
+		};
+
+		const readTargetInfo = database.prepare(`
+			SELECT canon_name, canon_account, canon_steam
+			FROM pack_authors
+			WHERE canon_key = ?
+		`);
+		const findByCanon = database.prepare(`
+			SELECT package_id, author_key, canon_name, canon_account, canon_steam
+			FROM pack_authors
+			WHERE canon_key = ?
+		`);
+		const findByAuthorKey = database.prepare(`
+			SELECT package_id, author_key, canon_name, canon_account, canon_steam
+			FROM pack_authors
+			WHERE author_key = ?
+		`);
+		const applyMergeRow = database.prepare(`
+			UPDATE pack_authors
+			SET canon_key = ?, canon_name = ?, canon_account = ?, canon_steam = ?
+			WHERE package_id = ? AND author_key = ?
+		`);
+
+		for (const sourceKey of rawTargets.keys()) {
+			const targetKey = resolveTarget(sourceKey);
+
+			if (!targetKey || targetKey === sourceKey) {
+				continue;
+			}
+
+			const targetRows = readTargetInfo.all(targetKey);
+			const targetAccounts = new Set(targetRows.map(r => r.canon_account).filter(Boolean));
+			const targetSteams = new Set(targetRows.map(r => r.canon_steam).filter(Boolean));
+			const targetAccount = targetAccounts.size === 1 ? [...targetAccounts][0] : null;
+			const targetSteam = targetSteams.size === 1 ? [...targetSteams][0] : null;
+			const targetName = targetRows[0]?.canon_name ?? null;
+
+			let sourceRows = findByCanon.all(sourceKey);
+
+			if (sourceRows.length === 0 && !isSplitCanonKey(sourceKey)) {
+				sourceRows = findByAuthorKey.all(sourceKey);
+			}
+
+			if (sourceRows.length === 0) {
+				continue;
+			}
+
+			for (const row of sourceRows) {
+				const keepAccount = targetAccount && row.canon_account === targetAccount ? targetAccount : null;
+				const keepSteam = targetSteam && row.canon_steam === targetSteam ? targetSteam : null;
+				applyMergeRow.run(
+					targetKey,
+					targetName || row.canon_name,
+					keepAccount,
+					keepSteam,
+					row.package_id,
+					row.author_key,
+				);
+			}
+
+			ruleMerges++;
+			say('authors', `Контур 3 (merge): ${sourceKey} → ${targetKey} (${sourceRows.length} строк)`);
+		}
+	}
+
 	// Последним, когда люди уже сведены и страницы ВК проставлены: выбор ника
 	// проверяется ровно по ним (см. CHOSEN_NAMES_SQL в src/author-names.js).
 	// Без этого шага каждая ночь возвращала бы автору имя по счёту паков,
 	// а выкладка следом — снова выбранное, и строки подписей ездили бы наверх
 	// туда и обратно
 	const chosen = database.prepare(APPLY_CHOSEN_NAMES_SQL).run().changes;
+
+	// Контур 3 (часть 2 — override): ручное отображаемое имя из author_rules
+	// всегда сильнее автоматического выбора написания и author_names
+	let ruleOverrides = 0;
+	const applyOverrideName = database.prepare('UPDATE pack_authors SET canon_name = ? WHERE canon_key = ?');
+
+	for (const rule of authorRules) {
+		if (rule.kind === 'override' && rule.sourceKey && rule.displayName) {
+			const changed = applyOverrideName.run(rule.displayName, rule.sourceKey).changes;
+
+			if (changed > 0) {
+				ruleOverrides++;
+				say('authors', `Контур 3 (override): ${rule.sourceKey} → «${rule.displayName}» (${changed} строк)`);
+			}
+		}
+	}
 
 	if (dryRun) {
 		database.exec('ROLLBACK');
@@ -629,7 +759,8 @@ export async function mergeAuthors({ database = db, pull = true, dryRun = false 
 		+ `${steamMerged ? ` и ${steamMerged} к ${steamPeople} авторам Steam` : ''}`
 		+ `; опечаток ${typos}; с номером страницы ${marked}`
 		+ `${steamMarked ? `; с SteamID ${steamMarked}` : ''}; `
-		+ `строк с ником, выбранным автором, ${chosen}`);
+		+ `строк с ником, выбранным автором, ${chosen}`
+		+ `${ruleMerges || ruleOverrides ? `; правил Контура 3: слияний ${ruleMerges}, переименований ${ruleOverrides}` : ''}`);
 
 	return { multiUploaders, splitStats };
 	} catch (error) {

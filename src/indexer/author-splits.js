@@ -8,6 +8,7 @@
 // Работает только дома внутри индексатора (вызывается из src/indexer/authors.js).
 
 import { seriesKey } from '../series.js';
+import { decodePrints } from '../plagiarism.js';
 import {
 	isCommonFirstName,
 	isPlaceholderAuthor,
@@ -210,6 +211,10 @@ function buildPackIdVkCounts(packRows) {
 	const byPackId = new Map();
 
 	for (const row of packRows) {
+		if (row.reupload) {
+			continue;
+		}
+
 		const pid = (row.pack_id ?? '').trim();
 
 		if (!pid || !row.account) {
@@ -250,7 +255,7 @@ function loadPrintsMap(database, packageIds) {
 		const slice = ids.slice(at, at + CHUNK);
 		const marks = slice.map(() => '?').join(', ');
 		const rows = database.prepare(
-			`SELECT package_id, prints FROM pack_prints WHERE package_id IN (${marks})`
+			`SELECT package_id, prints, COALESCE(version, 1) AS version FROM pack_prints WHERE package_id IN (${marks})`
 		).all(...slice);
 
 		for (const row of rows) {
@@ -259,10 +264,10 @@ function loadPrintsMap(database, packageIds) {
 			}
 
 			try {
-				const arr = JSON.parse(row.prints);
+				const { byPrint } = decodePrints(row.prints, row.version ?? 1);
 
-				if (Array.isArray(arr) && arr.length > 0) {
-					map.set(row.package_id, new Set(arr));
+				if (byPrint.size > 0) {
+					map.set(row.package_id, new Set(byPrint.keys()));
 				}
 			} catch {
 				// Битые отпечатки игнорируем

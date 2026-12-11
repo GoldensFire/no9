@@ -11,20 +11,21 @@
 -- Вошедшие. Ничего кроме имени и аватара не храним: сайту больше ничего
 -- и не нужно, а лишнее пришлось бы охранять.
 --
--- Входов три: Discord, ВК и Steam, и у человека может быть заведён как один,
--- так и несколько: колонки discord_id, vk_id и steam_id необязательны, но пустыми
--- сразу все не бывают — строка тогда никому не принадлежала бы. UNIQUE (и отдельный
--- уникальный указатель ix_users_steam, т. к. steam_id досылается через ALTER TABLE
--- в scripts/deploy/columns.js) не даёт завести двух хозяев одному входу.
+-- Входов четыре: Discord, ВК, Steam и Twitch, и у человека может быть заведён
+-- как один, так и несколько: колонки discord_id, vk_id, steam_id и twitch_id
+-- необязательны, но пустыми сразу все не бывают — строка тогда никому не
+-- принадлежала бы. UNIQUE (и отдельные уникальные указатели ix_users_steam и
+-- ix_users_twitch, т. к. колонки досылаются через ALTER TABLE в
+-- scripts/deploy/columns.js) не дают завести двух хозяев одному входу.
 --
 -- Почему это одна таблица с колонками входов, а не «пользователи» и «входы»
 -- порознь. Таблица входов стоила бы лишнего чтения D1 при каждом открытии
 -- страницы — а именно этим запросом начинается любое обращение к сайту
 -- (см. currentUser в cf/src/auth/session.js).
 --
--- Страницы ВК и аккаунты Steam, признанные своими, лежат отдельно (user_vk
--- и user_steam) — их у человека бывает несколько, и по ним считается авторство
--- и вход любым из привязанных аккаунтов.
+-- Страницы ВК, аккаунты Steam и каналы Twitch, признанные своими, лежат отдельно
+-- (user_vk, user_steam и user_twitch) — их у человека бывает несколько, и по ним
+-- считается авторство, записи стримов и вход любым из привязанных аккаунтов.
 --
 -- ————— как эта таблица получилась у уже живущей базы —————
 --
@@ -40,6 +41,8 @@ CREATE TABLE IF NOT EXISTS users (
 	discord_id TEXT UNIQUE,
 	vk_id TEXT UNIQUE,
 	steam_id TEXT,
+	twitch_id TEXT,
+	twitch_login TEXT,
 	username TEXT NOT NULL,
 	global_name TEXT,
 	avatar TEXT,
@@ -47,10 +50,11 @@ CREATE TABLE IF NOT EXISTS users (
 	seen_at INTEGER NOT NULL
 );
 
--- Уникальность users.steam_id вынесена отдельным указателем, чтобы чистая
--- и живущая базы (где steam_id досылается через ALTER TABLE ADD COLUMN)
--- получали ровно один и тот же указатель без дублирования.
+-- Уникальность users.steam_id и users.twitch_id вынесена отдельными указателями,
+-- чтобы чистая и живущая базы (где колонки досылаются через ALTER TABLE ADD COLUMN)
+-- получали ровно одни и те же указатели без дублирования.
 CREATE UNIQUE INDEX IF NOT EXISTS ix_users_steam ON users (steam_id);
+CREATE UNIQUE INDEX IF NOT EXISTS ix_users_twitch ON users (twitch_id);
 
 -- ————— страницы ВК, признанные своими —————
 --
@@ -88,6 +92,46 @@ CREATE TABLE IF NOT EXISTS user_steam (
 );
 
 CREATE INDEX IF NOT EXISTS ix_user_steam_user ON user_steam (user_id);
+
+-- ————— каналы Twitch, признанные своими —————
+--
+-- Устроено как user_vk и user_steam: поддерживает несколько привязанных каналов
+-- на одну учётную запись, хранит актуальные login (в нижнем регистре) и
+-- display_name и связывает профиль пользователя с его записями в pack_streams.
+CREATE TABLE IF NOT EXISTS user_twitch (
+	twitch_id TEXT PRIMARY KEY,
+	user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+	login TEXT NOT NULL,
+	display_name TEXT NOT NULL DEFAULT '',
+	added_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_user_twitch_user ON user_twitch (user_id);
+CREATE INDEX IF NOT EXISTS ix_user_twitch_login ON user_twitch (login);
+
+-- Одноразовые заявки на подтверждение слияния двух учётных записей (TTL 10 минут).
+CREATE TABLE IF NOT EXISTS account_merges (
+	token TEXT PRIMARY KEY,
+	initiator_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+	other_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+	provider TEXT NOT NULL,
+	external_id TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	expires_at INTEGER NOT NULL,
+	done_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS ix_account_merges_expires ON account_merges (expires_at);
+
+-- Старые номера учётных записей после слияния: 301-редирект со ссылок /author/id<old>
+-- и /user?id=<old> на объединённый профиль вместо 404.
+CREATE TABLE IF NOT EXISTS user_redirects (
+	old_id INTEGER PRIMARY KEY,
+	new_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+	merged_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_user_redirects_new ON user_redirects (new_id);
 
 -- Заявки на привязку страницы ВК сообщением в сообщество FirePacks
 -- (см. cf/src/auth/vk-community.js). Одна строка — один выданный код: кому
@@ -578,6 +622,34 @@ CREATE TABLE IF NOT EXISTS author_names (
 	updated_at INTEGER NOT NULL
 );
 
+-- ————— ручные правила развязки авторов (Контур 3) —————
+--
+-- Три вида правил, которые хозяин сайта задаёт в /admin → «Авторы»
+-- (см. src/author-rules.js и cf/src/library/author-rules-admin.js):
+--   • split_account — не сливать разные подписи одного аккаунта ВК/Steam
+--                     (source_key: 'vk:863765889' или 'steam:7656…');
+--   • merge         — свести профиль source_key в профиль target_key
+--                     (например, 'lord_buba' → 'lord');
+--   • override      — задать ручное имя (display_name) и/или фиксированный
+--                     URL-слаг (custom_slug) для canon_key.
+--
+-- Заливка паков эту таблицу не трогает; перед сборкой статики и шагом
+-- mergeAuthors её копия приезжает домой (scripts/deploy/author-rules.js).
+CREATE TABLE IF NOT EXISTS author_rules (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	kind TEXT NOT NULL,
+	source_key TEXT NOT NULL,
+	target_key TEXT,
+	display_name TEXT,
+	custom_slug TEXT,
+	note TEXT NOT NULL DEFAULT '',
+	updated_at INTEGER NOT NULL,
+	updated_by INTEGER REFERENCES users (id) ON DELETE SET NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_author_rules_kind_source
+	ON author_rules (kind, source_key);
+
 -- ————— друзья —————
 --
 -- Одна строка на направление: «я позвал его». Дружба считается состоявшейся,
@@ -777,6 +849,7 @@ CREATE TABLE IF NOT EXISTS pack_streams (
 
 CREATE INDEX IF NOT EXISTS ix_pack_streams_pack ON pack_streams (pack_key, alive, played_at);
 CREATE INDEX IF NOT EXISTS ix_pack_streams_alive_played ON pack_streams (alive, played_at DESC, vod_id);
+CREATE INDEX IF NOT EXISTS ix_pack_streams_channel ON pack_streams (channel, alive, played_at DESC);
 
 -- Каналы, замеченные в живой категории SIGame и RU Just Chatting (по заголовку/тегам)
 -- поллером Worker'а (см. cf/src/twitch-live.js, расписание */10 * * * *). Ловит даже мелкие

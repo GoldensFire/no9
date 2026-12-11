@@ -32,6 +32,10 @@ const WINDOW_ATTEMPTS = 3;
  */
 export async function callVk(method, params, attempt = 1, attempts = CALL_ATTEMPTS, asUser = false) {
 	const query = new URLSearchParams({
+		// По умолчанию просим русский язык: без lang=ru сервисный ключ ВК
+		// отдаёт имена пользователей английским транслитом (Stanislav Bonanchik
+		// вместо Станислав Бонанчик — 97,9% имён в базе).
+		lang: 'ru',
 		...params,
 		// Пользовательский ключ берётся только там, где его прямо просят,
 		// и только если он есть. Нет его — идём с сервисным и получаем от ВК
@@ -612,4 +616,43 @@ export async function refreshDocumentUrls(sourceKeys) {
  */
 export async function refreshDocumentUrl(sourceKey) {
 	return (await refreshDocumentUrls([sourceKey])).get(sourceKey) ?? null;
+}
+
+/** Сколько пользователей ВК можно спросить за один вызов users.get (лимит API — 1000). */
+const USERS_PER_CALL = 500;
+
+/**
+ * Прочитать русские имена пользователей ВК по их числовым ID пачкой через users.get.
+ *
+ * @param {Array<string|number>} userIds числовые ID пользователей ВК
+ * @returns {Promise<Map<string, string>>} vkId (строкой) → «Имя Фамилия» на русском
+ */
+export async function fetchVkUsers(userIds) {
+	const ids = [...new Set(
+		(userIds ?? [])
+			.map(id => String(id ?? '').trim())
+			.filter(id => /^\d+$/.test(id)),
+	)];
+
+	const names = new Map();
+
+	for (let from = 0; from < ids.length; from += USERS_PER_CALL) {
+		const chunk = ids.slice(from, from + USERS_PER_CALL);
+		const users = await callVk('users.get', { user_ids: chunk.join(','), lang: 'ru' });
+
+		for (const user of users ?? []) {
+			const id = String(user?.id ?? '');
+			const full = `${user?.first_name ?? ''} ${user?.last_name ?? ''}`.trim();
+
+			if (id && full) {
+				names.set(id, full);
+			}
+		}
+
+		if (from + USERS_PER_CALL < ids.length) {
+			await sleep(config.vkDelayMs);
+		}
+	}
+
+	return names;
 }

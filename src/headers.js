@@ -87,6 +87,8 @@ const INSIGHTS = 'https://static.cloudflareinsights.com';
  * и что внутри неё, сайт не решает.
  */
 const ADS = 'https://yandex.ru https://*.yandex.ru https://yandex.com https://yastatic.net https://*.yandex.net https://*.adfox.ru';
+/** Компактный список РСЯ для шрифтов и медиа (освобождает запас под лимит 2000 знаков в _headers). */
+const ADS_MEDIA = 'https://yastatic.net https://*.yandex.net';
 const ADS_FRAMES = 'https://yandexadexchange.net https://*.yandexadexchange.net';
 const INSIGHTS_BEACON = 'https://cloudflareinsights.com';
 
@@ -101,11 +103,11 @@ const EXT_PLAYERS = 'https://live.vkvideo.ru https://vkvideo.ru https://rutube.r
 
 /**
  * Откуда берутся значки людей. У Discord адрес складывается из номера учётной
- * записи и отпечатка картинки, у ВК и Steam приходит готовым (см. avatarUrl
- * в cf/src/auth/avatar.js): у ВК — sun*.userapi.com и vk.com, у Steam —
- * avatars.*.steamstatic.com.
+ * записи и отпечатка картинки, у ВК, Steam и Twitch приходит готовым
+ * (см. avatarUrl в cf/src/auth/avatar.js): у ВК — sun*.userapi.com, vk.com и vk.ru,
+ * у Steam — avatars.*.steamstatic.com, у Twitch — static-cdn.jtvnw.net.
  */
-const AVATARS = 'https://cdn.discordapp.com https://*.userapi.com https://*.vk.com https://*.steamstatic.com';
+const AVATARS = 'https://cdn.discordapp.com https://*.userapi.com https://*.vk.com https://*.vk.ru https://*.steamstatic.com https://static-cdn.jtvnw.net';
 
 /**
  * GIF, стикеры и мемы KLIPY в комментариях (см. cf/src/library/klipy.js
@@ -163,11 +165,11 @@ const CSP = [
 	`img-src 'self' data: blob: ${AVATARS} ${KLIPY} ${ADS}`,
 	`connect-src 'self' blob: ${KLIPY_API} ${METRIKA_WS} ${METRIKA_COM} ${INSIGHTS_BEACON} ${ADS}`,
 	`frame-src ${ADS} ${ADS_FRAMES} ${TWITCH_PLAYER} ${YOUTUBE_PLAYER} ${EXT_PLAYERS}`,
-	`media-src 'self' blob: data: ${ADS}`,
+	`media-src 'self' blob: data: ${ADS_MEDIA}`,
 	// Объявление приходит со своим шрифтом с yastatic.net. Отдельной строкой
 	// потому, что своих шрифтов у сайта нет вовсе и до сих пор про них молчал
 	// default-src — а он же и запрещал чужие.
-	`font-src 'self' data: ${ADS}`,
+	`font-src 'self' data: ${ADS_MEDIA}`,
 	`worker-src 'self' blob:`,
 ].join('; ');
 

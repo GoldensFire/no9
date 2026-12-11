@@ -94,6 +94,12 @@ export const COLUMNS = [
 	// обеспечивает ix_users_steam следом в cf/schema.sql. Все привязанные аккаунты
 	// Steam (если их несколько) лежат в таблице user_steam, как user_vk для ВК
 	['users', 'steam_id', 'TEXT'],
+	// Twitch ID и логин канала основного входа через Twitch (cf/src/auth/twitch.js).
+	// Без UNIQUE здесь: SQLite не разрешает UNIQUE в ADD COLUMN — уникальность
+	// обеспечивает ix_users_twitch следом в cf/schema.sql. Все привязанные каналы
+	// Twitch (если их несколько) лежат в таблице user_twitch
+	['users', 'twitch_id', 'TEXT'],
+	['users', 'twitch_login', 'TEXT'],
 	// Очищенное описание пака из Мастерской Steam (без автошаблона SIGame, см. src/steam-description.js)
 	['pack_steam', 'description', 'TEXT'],
 	// Предвычисленная корзина игрового времени партии (under30..180plus или '' при выбросе, см. src/buckets.js)

@@ -52,6 +52,7 @@ const SCHEMA = [
 	)`,
 	'CREATE INDEX IF NOT EXISTS ix_pack_streams_pack ON pack_streams (pack_key, alive, played_at)',
 	'CREATE INDEX IF NOT EXISTS ix_pack_streams_alive_played ON pack_streams (alive, played_at DESC, vod_id)',
+	'CREATE INDEX IF NOT EXISTS ix_pack_streams_channel ON pack_streams (channel, alive, played_at DESC)',
 	`CREATE TABLE IF NOT EXISTS twitch_seen_channels (
 		channel TEXT PRIMARY KEY,
 		seen_at INTEGER NOT NULL
@@ -156,7 +157,7 @@ export async function saveVods(rows) {
 	const now = Date.now();
 	for (let i = 0; i < rows.length; i += 40) {
 		const values = rows.slice(i, i + 40).map(r => `(${[
-			str(r.id), str(r.channel), str((r.title || '').slice(0, 300)), num(r.createdAt), num(r.length), str(r.source || ''),
+			str(r.id), str(String(r.channel ?? '').toLowerCase()), str((r.title || '').slice(0, 300)), num(r.createdAt), num(r.length), str(r.source || ''),
 			str(r.status), num(r.frames || 0), str(r.planKey ?? null), num(now), r.status === 'error' ? '1' : '0',
 			str(r.error ? String(r.error).slice(0, 300) : null), num(r.views), num(r.signs),
 		].join(', ')})`);
@@ -182,10 +183,13 @@ export async function saveVods(rows) {
  */
 export async function savePackStreams(video, packs) {
 	const now = Date.now();
+	const channel = streamPlatformOf(video.id) === 'twitch'
+		? String(video.channel ?? '').toLowerCase()
+		: String(video.channel ?? '');
 	const before = new Set((await askRows(`SELECT pack_key FROM pack_streams WHERE vod_id = ${str(video.id)}`))
 		.map(r => String(r.pack_key)));
 	const rows = packs.map(p => `(${[
-		str(video.id), str(p.key), str(video.channel), str(video.channelName || video.channel),
+		str(video.id), str(p.key), str(channel), str(video.channelName || channel),
 		num(video.createdAt + p.from * 1000), num(p.from), num(p.to), num(p.themes), '1', num(now),
 		str(p.marks || null),
 		p.hostBot === 1 || p.hostBot === 0 ? String(p.hostBot) : 'NULL',

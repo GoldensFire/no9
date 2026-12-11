@@ -79,6 +79,11 @@
 
 import crypto from 'node:crypto';
 import { buildAuthorKey } from './keys.js';
+import {
+	isPlaceholderAuthor,
+	isPurePlaceholderCanonKey,
+	isSplitCanonKey,
+} from './author-disambig.js';
 
 /**
  * Строка, приведённая к скелету: нижний регистр, «ё» — «е», всё, что не буква
@@ -546,16 +551,37 @@ function setsIntersect(a, b) {
 }
 
 function samePerson(a, b) {
-	return (a.url !== '' && a.url === b.url)
-		|| (a.authors !== '' && a.authors === b.authors)
-		|| (a.author !== '' && a.author === b.author)
+	if (
+		(a.url !== '' && a.url === b.url)
 		|| (a.canonKey !== '' && a.canonKey === b.canonKey)
 		|| setsIntersect(a.steamCreators, b.steamCreators)
 		|| setsIntersect(a.linkedSteam, b.steamCreators)
 		|| setsIntersect(b.linkedSteam, a.steamCreators)
 		|| hasAnyKey(a.linkedAuthorKeys, b)
 		|| hasAnyKey(b.linkedAuthorKeys, a)
-		|| setsIntersect(a.linkedAuthorKeys, b.linkedAuthorKeys);
+		|| setsIntersect(a.linkedAuthorKeys, b.linkedAuthorKeys)
+	) {
+		return true;
+	}
+
+	// Системные заглушки (User, Я, Admin, PC…) никогда не доказывают одного человека
+	// по совпадению текстовой подписи — для них работают только url / steamCreators / canonKey
+	if (a.isPlaceholder || b.isPlaceholder) {
+		return false;
+	}
+
+	// Если mergeAuthors (Контуры 0–3) уже развёл два пака в разные canon_key
+	// (например, lord vs lord#vk:319433017), совпадение голой подписи или имени ВК
+	// не должно снова объявлять разных тёзок «своими»
+	if (a.canonKey !== '' && b.canonKey !== '' && a.canonKey !== b.canonKey) {
+		return false;
+	}
+
+	if (!a.isSplit && !b.isSplit && a.authors !== '' && a.authors === b.authors) {
+		return true;
+	}
+
+	return a.author !== '' && a.author === b.author;
 }
 
 /** Совпадает ли хотя бы один ключ автора пака с вручную привязанными ключами Steam-аккаунта. */
@@ -565,8 +591,8 @@ function hasAnyKey(linkedKeys, entry) {
 	}
 
 	return (entry.canonKey !== '' && linkedKeys.has(entry.canonKey))
-		|| (entry.authors !== '' && linkedKeys.has(entry.authors))
-		|| (entry.author !== '' && linkedKeys.has(entry.author));
+		|| (!entry.isPlaceholder && !entry.isSplit && entry.authors !== '' && linkedKeys.has(entry.authors))
+		|| (!entry.isPlaceholder && entry.author !== '' && linkedKeys.has(entry.author));
 }
 
 /**
@@ -603,6 +629,11 @@ function toEntry(row, vkToSteam = null, immuneIds = null, steamAuthorLinks = nul
 		}
 	}
 
+	const authors = buildAuthorKey(row.authors_key ?? '');
+	const canonKey = (row.canon_key ?? '').trim();
+	const isPlaceholder = isPlaceholderAuthor(authors) || (canonKey !== '' && isPurePlaceholderCanonKey(canonKey));
+	const isSplit = isSplitCanonKey(canonKey);
+
 	return {
 		id: row.id,
 		name: row.name ?? '',
@@ -615,8 +646,10 @@ function toEntry(row, vkToSteam = null, immuneIds = null, steamAuthorLinks = nul
 		since: contentSince(row),
 		url,
 		author: buildAuthorKey(row.vk_author ?? ''),
-		authors: buildAuthorKey(row.authors_key ?? ''),
-		canonKey: (row.canon_key ?? '').trim(),
+		authors,
+		canonKey,
+		isPlaceholder,
+		isSplit,
 		steamCreators,
 		linkedSteam: url && vkToSteam ? (vkToSteam.get(url) ?? null) : null,
 		linkedAuthorKeys,

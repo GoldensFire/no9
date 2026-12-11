@@ -8,6 +8,7 @@ import {
 } from './keys.js';
 import { isObsceneName } from './obscene.js';
 import { AUTHOR_NAMES_TABLE_SQL } from './author-names.js';
+import { AUTHOR_RULES_TABLE_SQL } from './author-rules.js';
 import { MAX_CONTENT_SEC, PLAY_DURATION_MIN_SQL, durationBucketCase } from './buckets.js';
 
 // Ключи пака и чтение его полей лежат в keys.js: тот файл ничего не знает
@@ -853,6 +854,7 @@ export function markObscene(where = '', params = []) {
 // в scripts/deploy/author-names.js). Нужна она здесь затем, чтобы сборка статики
 // и ночной обход звали автора тем же именем, что и сайт (см. src/author-names.js)
 db.exec(AUTHOR_NAMES_TABLE_SQL);
+db.exec(AUTHOR_RULES_TABLE_SQL);
 
 // Дозаливка колонок в статистику
 {
