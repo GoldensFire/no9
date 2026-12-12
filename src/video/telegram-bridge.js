@@ -166,7 +166,7 @@ export async function fetchTelegramPosts(slug) {
 
 	const r = await fetch(url, {
 		headers,
-		redirect: 'follow',
+		redirect: useRelay ? 'manual' : 'follow',
 		signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
 	});
 	if (r.status === 404 || r.status === 410 || (r.status >= 300 && r.status < 400)) {

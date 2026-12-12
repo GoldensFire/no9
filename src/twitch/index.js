@@ -25,9 +25,12 @@ const MAX_GROUPS = 3;
 
 export function buildIndex(dbPath) {
 	const db = new DatabaseSync(dbPath, { readOnly: true });
-	const rows = db.prepare("SELECT id, name, copy_of, match_key, rounds FROM packages WHERE status = 'ok'").all();
-	db.close();
-	return buildIndexFromRows(rows);
+	try {
+		const stmt = db.prepare("SELECT id, name, copy_of, match_key, rounds FROM packages WHERE status = 'ok'");
+		return buildIndexFromRows(stmt.iterate());
+	} finally {
+		db.close();
+	}
 }
 
 /**
