@@ -90,11 +90,8 @@ jobs:
 
       - run: npm ci
 
-      - name: Забрать базу с полки
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: node --no-warnings scripts/state.js pull
-
+      # Словарь тем (~4 МБ gzip) скачивается напрямую с VPS (/ _internal/dict/themes.json.gz)
+      # внутри buildIndexAuto — 250+ МБ полка state.tgz больше не нужна.
       - name: Смотреть стримы
         env:
           VPS_URL: ${{ secrets.VPS_URL }}

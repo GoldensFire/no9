@@ -69,7 +69,7 @@ export const config = {
 	localBlacklist: !readOnly,
 
 	/** Файл базы данных. */
-	dbPath: path.join(root, 'data', 'sibase.db'),
+	dbPath: process.env.VPS_DB_PATH || path.join(root, 'data', 'sibase.db'),
 
 	/** Папка с веб-интерфейсом. */
 	webPath: path.join(root, 'web'),
@@ -84,7 +84,9 @@ export const config = {
 	rootPath: root,
 
 	/** Папка со скачанными логотипами паков. */
-	logosPath: path.join(root, 'data', 'logos'),
+	logosPath: process.env.VPS_LOGOS_DIR
+		? path.join(process.env.VPS_LOGOS_DIR, 'orig')
+		: path.join(root, 'data', 'logos'),
 
 	/**
 	 * Склад уменьшенных обложек — один на сайт и на выкладку.
@@ -100,7 +102,9 @@ export const config = {
 	 * Склад ездит вместе с базой (см. scripts/state.js), поэтому дома и на сайте
 	 * обложки теперь одни и те же.
 	 */
-	thumbsPath: path.join(root, 'data', 'thumbs'),
+	thumbsPath: process.env.VPS_LOGOS_DIR
+		? path.join(process.env.VPS_LOGOS_DIR, 'thumb')
+		: path.join(root, 'data', 'thumbs'),
 
 	/**
 	 * Склад крупных копий — тех, что уезжают в чужое окно карточкой ссылки
@@ -123,14 +127,18 @@ export const config = {
 	 * (см. ensurePreview в src/thumbs.js), и наверх их увозит один и тот же
 	 * Worker (см. scripts/deploy-logos.js).
 	 */
-	previewsPath: path.join(root, 'data', 'previews'),
+	previewsPath: process.env.VPS_LOGOS_DIR
+		? path.join(process.env.VPS_LOGOS_DIR, 'preview')
+		: path.join(root, 'data', 'previews'),
 
 	/**
 	 * Склад растровых значков тем «Пак целиком про одно» (64×64 прозрачный AVIF).
 	 * Пополняется ночным шагом `subicons` (см. src/indexer/subject-icons.js),
 	 * ездит на полке рядом с обложками и выкладывается через scripts/deploy-logos.js.
 	 */
-	subjectIconsPath: path.join(root, 'data', 'subject-icons'),
+	subjectIconsPath: process.env.VPS_LOGOS_DIR
+		? path.join(process.env.VPS_LOGOS_DIR, 'subject-icons')
+		: path.join(root, 'data', 'subject-icons'),
 
 	/**
 	 * Значок сайта. Лежит в корне проекта, а не в web.
@@ -293,6 +301,14 @@ export const config = {
 	geminiModel: 'gemini-3.5-flash-lite',
 
 	geminiEndpoint: 'https://generativelanguage.googleapis.com/v1beta',
+
+	/**
+	 * Прокси для запросов к Gemini API с российского VPS (cf/outbound-relay).
+	 * Если задан GEMINI_PROXY_URL или OUTBOUND_RELAY_URL — запросы к
+	 * generativelanguage.googleapis.com идут через relay с заголовком X-Relay-Secret.
+	 */
+	geminiProxyUrl: (process.env.GEMINI_PROXY_URL || process.env.OUTBOUND_RELAY_URL || '').trim().replace(/\/+$/, ''),
+	geminiProxySecret: (process.env.GEMINI_PROXY_SECRET || process.env.OUTBOUND_RELAY_SECRET || '').trim(),
 
 	/**
 	 * Сколько тем отправлять одним запросом. Больше — дешевле (суточный лимит

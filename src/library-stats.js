@@ -12,7 +12,7 @@
 //   2. Выбросы pack_duration > 12 ч отбрасываются; рекорды длительности
 //      требуют breakdown IS NOT NULL, >= 50 вопросов и >= 50 игр.
 //   3. Во всех публичных номинациях «Зала рекордов» строго p.obscene = 0
-//      и (p.url <> '' OR p.plagiarism_kind IS NULL).
+//      (status = 'ok' и obscene = 0).
 //   4. Суммы игр делятся на MAX(1, stats_twins); рекорды по статистике
 //      требуют stats_twins = 1 и достаточной выборки.
 //   5. Снятые с публикации паки (hidden_packs) отсекаются тем, что сборка
@@ -1288,8 +1288,8 @@ export function computeLibraryStats(db, options = {}) {
 			feedScope(vkAcc, parsed, recentCutoff);
 		}
 
-		// Отбор в «Зал рекордов»: строго obscene = 0 и без скрытых плагиат-копий Steam
-		const safeForRecords = row.obscene === 0 && (isVk || !row.plagiarism_kind);
+		// Отбор в «Зал рекордов»: строго obscene = 0
+		const safeForRecords = row.obscene === 0;
 
 		if (!safeForRecords) {
 			continue;

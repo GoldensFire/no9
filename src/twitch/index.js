@@ -5,9 +5,12 @@
 // и живёт в памяти, пока идёт обход. 10–11 тыс. паков дают ~240 тыс. названий,
 // ~117 тыс. разных после скелета (twitch-streams.md, 3.4).
 
+import fs from 'node:fs';
+import { gunzipSync } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 import { normalizeRounds, packKey } from '../keys.js';
 import { allowedDist, lev, skel, trigrams } from './text.js';
+import { hasVpsConfig, VPS_ENV } from '../../scripts/deploy/wrangler.js';
 
 // Триграмма, которая есть у тысяч тем («по », « на»), кандидатов не отбирает,
 // а время ест: такие при поиске пропускаются.
@@ -21,10 +24,43 @@ const POSTING_CAP = 4000;
 const MAX_GROUPS = 3;
 
 export function buildIndex(dbPath) {
-	const started = Date.now();
 	const db = new DatabaseSync(dbPath, { readOnly: true });
 	const rows = db.prepare("SELECT id, name, copy_of, match_key, rounds FROM packages WHERE status = 'ok'").all();
 	db.close();
+	return buildIndexFromRows(rows);
+}
+
+/**
+ * Построить словарь тем автоматически:
+ *   • если локальная БД существует (VPS / домашний ПК) — читает прямо из SQLite;
+ *   • иначе (GitHub Actions без 250 МБ полки) — скачивает компактный
+ *     /_internal/dict/themes.json.gz (~4 МБ) напрямую с VPS.
+ */
+export async function buildIndexAuto(dbPath) {
+	if (dbPath && fs.existsSync(dbPath)) {
+		return buildIndex(dbPath);
+	}
+
+	if (!hasVpsConfig()) {
+		throw new Error(`База ${dbPath} не найдена, и не заданы VPS_URL / VPS_INTERNAL_TOKEN для загрузки словаря тем.`);
+	}
+
+	const url = `${VPS_ENV.VPS_URL}/_internal/dict/themes.json.gz`;
+	const res = await fetch(url, {
+		headers: { Authorization: `Bearer ${VPS_ENV.VPS_INTERNAL_TOKEN}` },
+		signal: AbortSignal.timeout(60_000),
+	});
+	if (!res.ok) {
+		throw new Error(`Не удалось загрузить словарь тем с VPS (${res.status})`);
+	}
+	const buf = Buffer.from(await res.arrayBuffer());
+	const raw = buf[0] === 0x1f && buf[1] === 0x8b ? gunzipSync(buf) : buf;
+	const rows = JSON.parse(raw.toString('utf8'));
+	return buildIndexFromRows(rows);
+}
+
+export function buildIndexFromRows(rows) {
+	const started = Date.now();
 
 	const themes = [];
 	const byKey = new Map();
@@ -35,20 +71,21 @@ export function buildIndex(dbPath) {
 		const key = packKey(row);
 		const group = row.match_key || `#${row.id}`;
 		const own = new Set();
-		for (const round of normalizeRounds(row.rounds)) {
-			for (const theme of round.themes) {
-				const k = skel(theme.name);
-				if (k.length < 2 || own.has(k)) continue;
-				own.add(k);
-				let th = byKey.get(k);
-				if (!th) {
-					th = { id: themes.length, skel: k, name: theme.name.trim(), packs: new Set(), groups: new Set() };
-					byKey.set(k, th);
-					themes.push(th);
-				}
-				th.packs.add(key);
-				th.groups.add(group);
+		const themeNames = Array.isArray(row.themes)
+			? row.themes
+			: normalizeRounds(row.rounds).flatMap(round => round.themes.map(theme => theme.name));
+		for (const rawThemeName of themeNames) {
+			const k = skel(rawThemeName);
+			if (k.length < 2 || own.has(k)) continue;
+			own.add(k);
+			let th = byKey.get(k);
+			if (!th) {
+				th = { id: themes.length, skel: k, name: String(rawThemeName).trim(), packs: new Set(), groups: new Set() };
+				byKey.set(k, th);
+				themes.push(th);
 			}
+			th.packs.add(key);
+			th.groups.add(group);
 		}
 		const pack = packs.get(key);
 		if (pack) pack.themes = Math.max(pack.themes, own.size);

@@ -14,7 +14,9 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { run } from '../src/rutube/run.js';
 
-const errorLog = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'rutube.log');
+const errorLog = process.env.VPS_LOGS_DIR
+	? path.join(process.env.VPS_LOGS_DIR, 'rutube.log')
+	: path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', 'data', 'rutube.log');
 
 run().catch(error => {
 	console.error(error);

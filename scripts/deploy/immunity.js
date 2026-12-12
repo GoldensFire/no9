@@ -12,11 +12,11 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { root } from './options.js';
+import { root, stateDir } from './options.js';
 import { askRows } from './d1.js';
 
 /** Где лежит последняя привезённая копия состояния иммунитета. */
-export const IMMUNITY_FILE = path.join(root, '.wrangler', 'plagiarism-immunity.json');
+export const IMMUNITY_FILE = path.join(stateDir, 'plagiarism-immunity.json');
 
 const EMPTY = { enabled: false, vkIds: [], steamIds: [], authorKeys: [] };
 
@@ -32,6 +32,13 @@ const sqlStr = value => `'${String(value).replace(/'/g, "''")}'`;
  * ADMIN_STEAM, которую читает isAdmin в cf/src/library/moderation.js).
  */
 function readAdminConfig() {
+	if (process.env.ADMIN_DISCORD || process.env.ADMIN_VK || process.env.ADMIN_STEAM) {
+		return {
+			discord: listOf(process.env.ADMIN_DISCORD),
+			vk: listOf(process.env.ADMIN_VK),
+			steam: listOf(process.env.ADMIN_STEAM),
+		};
+	}
 	try {
 		const raw = fs.readFileSync(path.join(root, 'wrangler.jsonc'), 'utf8');
 		const discord = /^\s*"ADMIN_DISCORD"\s*:\s*"([^"]*)"/m.exec(raw)?.[1] ?? '';

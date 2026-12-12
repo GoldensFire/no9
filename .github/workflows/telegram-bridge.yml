@@ -9,9 +9,8 @@
 name: Мост ссылок Telegram
 
 on:
-  schedule:
-    - cron: '0 5 * * 1'
-
+  # Перенесено на systemd timer firepacks-telegram-bridge.timer прямо на VPS.
+  # В GitHub Actions оставлен только ручной запуск как резерв.
   workflow_dispatch:
     inputs:
       channels:

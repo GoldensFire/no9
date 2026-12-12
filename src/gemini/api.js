@@ -238,11 +238,19 @@ async function call(path, options = {}) {
 		throw new GeminiError('нет ключа: положите его в data/gemini-key.txt или в переменную GEMINI_API_KEY', 0, { fatal: true });
 	}
 
-	const response = await fetch(`${config.geminiEndpoint}/${path}`, {
+	const targetUrl = `${config.geminiEndpoint}/${path}`;
+	const requestUrl = config.geminiProxyUrl
+		? `${config.geminiProxyUrl}?url=${encodeURIComponent(targetUrl)}`
+		: targetUrl;
+
+	const response = await fetch(requestUrl, {
 		...options,
 		headers: {
 			'Content-Type': 'application/json',
 			'x-goog-api-key': config.geminiKey,
+			...(config.geminiProxyUrl && config.geminiProxySecret
+				? { 'X-Relay-Secret': config.geminiProxySecret }
+				: null),
 			...options.headers,
 		},
 	});

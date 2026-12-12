@@ -12,6 +12,7 @@ import { fileURLToPath } from 'node:url';
 // выкладки берут его отсюда и сами до него не дотягиваются
 export const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
 export const dataPath = path.join(root, 'cf', 'data');
+export const stateDir = process.env.VPS_STATE_DIR || path.join(root, '.wrangler');
 
 /**
  * Склад готовых уменьшенных обложек. Он же `config.thumbsPath` дома и он же

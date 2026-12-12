@@ -418,7 +418,7 @@ export async function recrawl() {
 		return;
 	}
 
-	const dbPath = path.join(root, 'data', 'sibase.db');
+	const dbPath = process.env.VPS_DB_PATH || path.join(root, 'data', 'sibase.db');
 
 	if (!fs.existsSync(dbPath)) {
 		console.log('Домашней базы нет — вспомнить, что уже отправляли, нечем. Пропускаем.');
@@ -433,6 +433,7 @@ export async function recrawl() {
 	}
 
 	const db = new DatabaseSync(dbPath);
+	db.exec('PRAGMA busy_timeout = 5000;');
 
 	try {
 		const { user, host } = await findHost(token, origin);

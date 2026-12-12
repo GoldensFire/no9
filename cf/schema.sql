@@ -1121,3 +1121,11 @@ CREATE TABLE IF NOT EXISTS api_daily_stats (
 );
 
 CREATE INDEX IF NOT EXISTS ix_api_daily_stats_day ON api_daily_stats (day);
+
+-- Готовые списки похожих паков по всей тематике (см. scripts/build-neighbors.js
+-- и cf/src/library/neighbors.js). Хранятся в SQLite вместо 113 файлов статики.
+CREATE TABLE IF NOT EXISTS pack_neighbors (
+	package_id INTEGER PRIMARY KEY REFERENCES packages (id) ON DELETE CASCADE,
+	data TEXT NOT NULL,
+	updated_at INTEGER NOT NULL DEFAULT 0
+);

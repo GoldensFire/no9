@@ -66,13 +66,12 @@ export const INLINE_SCRIPT_HASHES = [
 	'sha256-ZQjD6zOIX5NDWV99vf7VGztKWqYq5KKwoF5KKpi43ew=',
 ];
 
-/** Счётчики посещений: Яндекс.Метрика и Cloudflare Web Analytics. */
+/** Счётчик посещений: Яндекс.Метрика. */
 // https://mc.yandex.ru уже покрывается https://*.yandex.ru в ADS, а Вебвизор Метрики
 // держит ещё и постоянное соединение — схемы в CSP сравниваются как есть, и wss остаётся
 // отдельной строкой (проверено местным Worker'ом).
 const METRIKA_WS = 'wss://mc.yandex.ru';
 const METRIKA_COM = 'https://mc.yandex.com';
-const INSIGHTS = 'https://static.cloudflareinsights.com';
 
 /**
  * Рекламная сеть Яндекса: баннер над выдачей паков (см. web/rtb.js).
@@ -90,7 +89,6 @@ const ADS = 'https://yandex.ru https://*.yandex.ru https://yandex.com https://ya
 /** Компактный список РСЯ для шрифтов и медиа (освобождает запас под лимит 2000 знаков в _headers). */
 const ADS_MEDIA = 'https://yastatic.net https://*.yandex.net';
 const ADS_FRAMES = 'https://yandexadexchange.net https://*.yandexadexchange.net';
-const INSIGHTS_BEACON = 'https://cloudflareinsights.com';
 
 /**
  * Плееры записей игр: Twitch, YouTube, VK Видео Live, VK Видео и Rutube
@@ -160,10 +158,10 @@ const CSP = [
 	// но выбор тут между «реклама есть» и «реклама не работает».
 	// https://mc.yandex.ru уже покрыт https://*.yandex.ru внутри ADS — не дублируем,
 	// чтобы строка Content-Security-Policy в _headers держалась ниже лимита Cloudflare (2000 знаков).
-	`script-src 'self' 'unsafe-eval' ${INSIGHTS} ${ADS}${INLINE_SCRIPT_HASHES.map(hash => ` '${hash}'`).join('')}`,
+	`script-src 'self' 'unsafe-eval' ${ADS}${INLINE_SCRIPT_HASHES.map(hash => ` '${hash}'`).join('')}`,
 	`style-src 'self' 'unsafe-inline' https://yastatic.net https://*.adfox.ru`,
 	`img-src 'self' data: blob: ${AVATARS} ${KLIPY} ${ADS}`,
-	`connect-src 'self' blob: ${KLIPY_API} ${METRIKA_WS} ${METRIKA_COM} ${INSIGHTS_BEACON} ${ADS}`,
+	`connect-src 'self' blob: ${KLIPY_API} ${METRIKA_WS} ${METRIKA_COM} ${ADS}`,
 	`frame-src ${ADS} ${ADS_FRAMES} ${TWITCH_PLAYER} ${YOUTUBE_PLAYER} ${EXT_PLAYERS}`,
 	`media-src 'self' blob: data: ${ADS_MEDIA}`,
 	// Объявление приходит со своим шрифтом с yastatic.net. Отдельной строкой

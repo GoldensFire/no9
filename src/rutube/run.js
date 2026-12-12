@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { local as localD1 } from '../../scripts/deploy/options.js';
-import { buildIndex } from '../twitch/index.js';
+import { buildIndexAuto } from '../twitch/index.js';
 import { createHlsScanner, HLS_PLAN_KEY, scanHlsVideo } from '../video/hls.js';
 import { details, markdown, writeSummary } from '../video/report.js';
 import {
@@ -77,7 +77,7 @@ export function options(argv = process.argv.slice(2)) {
 		noBridge: !!a['no-bridge'],
 		rescan: !!a.rescan,
 		dry: !!a.dry,
-		db: path.resolve(root, a.db ? String(a.db) : path.join('data', 'sibase.db')),
+		db: a.db ? path.resolve(root, String(a.db)) : (process.env.VPS_DB_PATH || path.resolve(root, 'data', 'sibase.db')),
 		out: a.out ? path.resolve(String(a.out)) : null,
 	};
 }
@@ -114,7 +114,7 @@ export async function run(o = options()) {
 		}
 	}
 
-	const index = o.discoverOnly ? null : buildIndex(o.db);
+	const index = o.discoverOnly ? null : await buildIndexAuto(o.db);
 	const scanner = o.discoverOnly ? null : createHlsScanner({ jobs: o.jobs, prefix: 'rutube-' });
 	const d1Note = useD1 ? (localD1 ? 'локальная D1 (.wrangler)' : 'боевая D1') : 'dry-run';
 

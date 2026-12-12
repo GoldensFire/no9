@@ -199,7 +199,7 @@ export function computeRoundCurveAndThemeRecords(db, packMap) {
 		}
 
 		// Кандидаты в «Самые сложные и самые лёгкие отдельные темы» (не более 1 темы на пак)
-		if (pack.obscene !== 0 || (!pack.isVk && pack.plagiarism_kind) || (pack.started_games || 0) < 300) {
+		if (pack.obscene !== 0 || (pack.started_games || 0) < 300) {
 			continue;
 		}
 
@@ -432,7 +432,7 @@ export function computeAuthorsAndSeries(db, packMap) {
 		pSet.add(cKey);
 
 		// Серии собираем только по безопасным пакам (obscene = 0)
-		if (pack.obscene === 0 && (pack.isVk || !pack.plagiarism_kind)) {
+		if (pack.obscene === 0) {
 			const packName = pack.name ?? pack.file_name ?? '';
 			const sKey = seriesKey(packName);
 
@@ -628,7 +628,7 @@ export function computeCitedRecords(rows, packMap, recordCard) {
 	for (const [donorId, entry] of donors) {
 		const donor = packMap.get(donorId);
 
-		if (!donor || donor.obscene !== 0 || (!donor.isVk && donor.plagiarism_kind)) {
+		if (!donor || donor.obscene !== 0) {
 			continue;
 		}
 
@@ -661,7 +661,7 @@ export function enrichCommunity(raw, packMap, recordCard) {
 			const id = Number(item?.packKey);
 			const pack = Number.isFinite(id) ? packMap.get(id) : null;
 
-			if (!pack || pack.obscene !== 0 || (!pack.isVk && pack.plagiarism_kind)) {
+			if (!pack || pack.obscene !== 0) {
 				continue;
 			}
 

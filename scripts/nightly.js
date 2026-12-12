@@ -66,9 +66,13 @@ import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { config } from '../src/config.js';
 import { pullPendingRescans, markRescans } from './deploy/rescan.js';
+import { purgeVpsCache } from './deploy/d1.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
-const logsPath = path.join(root, 'data', 'nightly');
+const vpsLocal = process.argv.includes('--vps-local')
+	|| process.env.VPS_LOCAL === '1'
+	|| (Boolean(process.env.VPS_DB_PATH) && !process.env.GITHUB_ACTIONS);
+const logsPath = process.env.VPS_LOGS_DIR || path.join(root, 'data', 'nightly');
 
 /** Сколько последних отчётов держим. */
 const KEEP_LOGS = 30;
@@ -166,7 +170,7 @@ const DEPLOY_RESERVE = 20;
 const onlyFresh = process.argv.includes('--only-fresh');
 
 /** Свои ключи; остальные — не наше дело, они для индексатора. */
-const OWN_FLAGS = ['--no-deploy', '--no-fresh', '--only-fresh'];
+const OWN_FLAGS = ['--no-deploy', '--no-fresh', '--only-fresh', '--vps-local'];
 const indexerArgs = process.argv.slice(2)
 	.filter(arg => !OWN_FLAGS.includes(arg) && !arg.startsWith('--fresh=') && !arg.startsWith('--minutes='));
 
@@ -358,9 +362,26 @@ say(`Ночной обход базы начат. Отчёт: ${logFile}`);
 // Дополнять вчерашнюю копию нельзя: работа ляжет поверх устаревшего, а потом
 // уедет на полку и затрёт там свежее. В Actions базу привозит отдельный шаг
 // самого workflow, и второй раз её тянуть незачем.
-if (!process.env.GITHUB_ACTIONS) {
+if (!process.env.GITHUB_ACTIONS && !vpsLocal) {
 	await run(process.execPath, ['--no-warnings', 'scripts/state.js', 'sync']);
 }
+
+// Запоминаем максимальный ID пака до старта, чтобы в vps-local режиме
+// ежечасный обход обновил pack_neighbors инкрементально только для новичков.
+function maxPackageId() {
+	try {
+		if (!fs.existsSync(config.dbPath)) return 0;
+		const d = new DatabaseSync(config.dbPath, { readOnly: true });
+		try {
+			return Number(d.prepare('SELECT MAX(id) AS id FROM packages').get()?.id ?? 0);
+		} finally {
+			d.close();
+		}
+	} catch {
+		return 0;
+	}
+}
+const prevMaxPackId = vpsLocal ? maxPackageId() : 0;
 
 /**
  * Сверить итог точечного перескана по реальной базе, а не по коду выхода.
@@ -373,7 +394,7 @@ if (!process.env.GITHUB_ACTIONS) {
  * остаётся в `pending`, чтобы её подобрал следующий обход.
  */
 function inspectRescanResults(packIds, model, sinceMs) {
-	const dbPath = path.join(root, 'data', 'sibase.db');
+	const dbPath = config.dbPath;
 	const out = { done: [], retryLater: [], unavailable: [], failed: [] };
 
 	if (!fs.existsSync(dbPath)) {
@@ -577,6 +598,59 @@ if (!onlyFresh) {
 
 say(`База собрана за ${minutes()} мин.`);
 
+if (vpsLocal) {
+	// Прямой режим на VPS: единая SQLite уже обновлена на месте — обновляем
+	// таблицу pack_neighbors, оптимизируем планировщик и сбрасываем кэш сайта.
+	const neighborsScript = path.join(root, 'scripts', 'build-neighbors.js');
+	if (fs.existsSync(neighborsScript)) {
+		if (onlyFresh) {
+			const freshIds = [];
+			try {
+				const d = new DatabaseSync(config.dbPath, { readOnly: true });
+				try {
+					const rows = d.prepare("SELECT id FROM packages WHERE id > ? AND status = 'ok' AND primary_topic IS NOT NULL")
+						.all(prevMaxPackId);
+					for (const r of rows) freshIds.push(r.id);
+				} finally {
+					d.close();
+				}
+			} catch {
+				// ignore
+			}
+			if (freshIds.length > 0) {
+				say(`Обновляю pack_neighbors для ${freshIds.length} свежих паков…`);
+				await run(process.execPath, [
+					'--no-warnings', 'scripts/build-neighbors.js',
+					`--db=${config.dbPath}`,
+					`--packs=${freshIds.join(',')}`,
+					'--threads=1',
+				]);
+			}
+		} else {
+			say('Пересчитываю таблицу pack_neighbors целиком…');
+			await run(process.execPath, [
+				'--no-warnings', 'scripts/build-neighbors.js',
+				`--db=${config.dbPath}`,
+				'--threads=1',
+			]);
+		}
+	}
+
+	try {
+		const d = new DatabaseSync(config.dbPath);
+		d.exec('PRAGMA optimize');
+		d.close();
+	} catch {
+		// не критично
+	}
+
+	await purgeVpsCache().catch(() => {});
+	say(`Кэш VPS и живые индексы обновлены. Всё вместе заняло ${minutes()} мин.`);
+	trimLogs();
+	log.end();
+	process.exit(0);
+}
+
 if (!deploy) {
 	say('Выкладка отключена ключом --no-deploy. Готово.');
 	trimLogs();
@@ -584,7 +658,7 @@ if (!deploy) {
 	process.exit(0);
 }
 
-const deployed = await run(process.execPath, ['--no-warnings', 'scripts/deploy-cf.js']);
+const deployed = await run(process.execPath, ['--no-warnings', 'scripts/deploy-vps.js', '--code-only']);
 
 if (deployed !== 0) {
 	say(`Выкладка сорвалась с кодом ${deployed}. Дома база при этом собрана и цела: `

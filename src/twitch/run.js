@@ -7,7 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { discover } from './discover.js';
-import { buildIndex } from './index.js';
+import { buildIndexAuto } from './index.js';
 import { ocrPool, ocrWorkers } from './ocr.js';
 import { windowsOf } from './plan.js';
 import { details, markdown, windowsText, writeSummary } from './report.js';
@@ -56,7 +56,7 @@ export function options(argv = process.argv.slice(2)) {
 		limit: a.limit ? Number(a.limit) : Infinity,
 		minutes: a.minutes !== undefined ? Number(a.minutes) : (loop ? Infinity : 240),
 		dry: !!a.dry || !!a.replay,
-		db: path.resolve(root, a.db ? String(a.db) : path.join('data', 'sibase.db')),
+		db: a.db ? path.resolve(root, String(a.db)) : (process.env.VPS_DB_PATH || path.resolve(root, 'data', 'sibase.db')),
 		saveOcr: a['save-ocr'] ? path.resolve(String(a['save-ocr'])) : null,
 		replay: a.replay ? path.resolve(String(a.replay)) : null,
 		out: a.out ? path.resolve(String(a.out)) : null,
@@ -94,7 +94,7 @@ export async function run(o = options()) {
 		}
 	}
 
-	const index = o.discoverOnly ? null : buildIndex(o.db);
+	const index = o.discoverOnly ? null : await buildIndexAuto(o.db);
 	const tmp = o.discoverOnly ? null : fs.mkdtempSync(path.join(os.tmpdir(), 'twitch-'));
 	const recognize = o.discoverOnly ? null : ocrPool();
 	let cache = (!o.discoverOnly && o.saveOcr && !o.replay && fs.existsSync(o.saveOcr))

@@ -26,9 +26,20 @@ function readDatabaseId() {
 	}
 }
 
-/** Есть ли ключ VPS или Cloudflare для выгрузки разборов плагиата. */
+const LOCAL_PLAG_DIR = (process.env.VPS_PLAG_DIR || '').trim();
+
+function localPlagPath(key) {
+	if (!LOCAL_PLAG_DIR) return null;
+	const base = path.resolve(LOCAL_PLAG_DIR);
+	const clean = String(key ?? '').replace(/^\/+/, '');
+	if (!clean || clean.includes('\0')) return null;
+	const full = path.resolve(base, clean);
+	return full !== base && full.startsWith(base + path.sep) ? full : null;
+}
+
+/** Есть ли локальная папка NVMe, ключ VPS или Cloudflare для выгрузки разборов плагиата. */
 export function hasR2Config() {
-	return Boolean(hasVpsConfig() || CLOUDFLARE_ENV.CLOUDFLARE_API_TOKEN);
+	return Boolean(LOCAL_PLAG_DIR || hasVpsConfig() || CLOUDFLARE_ENV.CLOUDFLARE_API_TOKEN);
 }
 
 /** Определить Cloudflare Account ID по переменной окружения или через API. */
@@ -124,6 +135,24 @@ async function vpsR2Request(method, key, { body = null, contentType = null, atte
 }
 
 async function r2Request(method, key, { body = null, contentType = null, bucket = PLAG_BUCKET, attempts = 4 } = {}) {
+	if (LOCAL_PLAG_DIR) {
+		const target = localPlagPath(key);
+		if (!target) {
+			throw new Error(`Invalid local plag key: ${key}`);
+		}
+		if (method === 'PUT') {
+			fs.mkdirSync(path.dirname(target), { recursive: true });
+			const tmp = `${target}.tmp-${process.pid}-${Date.now()}`;
+			fs.writeFileSync(tmp, body ?? Buffer.alloc(0));
+			fs.renameSync(tmp, target);
+			return true;
+		}
+		if (method === 'DELETE') {
+			fs.rmSync(target, { force: true });
+			return true;
+		}
+	}
+
 	if (hasVpsConfig()) {
 		return vpsR2Request(method, key, { body, contentType, attempts });
 	}

@@ -6,7 +6,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { local as localD1 } from '../../scripts/deploy/options.js';
-import { buildIndex } from '../twitch/index.js';
+import { buildIndexAuto } from '../twitch/index.js';
 import { cleanVideoId, videosById } from './api.js';
 import { bridgeTwitchChannels, discover } from './discover.js';
 import { createYoutubeGemini, KeyBlockedError, QuotaExhaustedError } from './gemini.js';
@@ -94,7 +94,7 @@ export function options(argv = process.argv.slice(2)) {
 		minutes: a.minutes !== undefined ? Number(a.minutes) : (loop ? Infinity : (isLocalMode ? 360 : 120)),
 		rescan: !!a.rescan,
 		dry: !!a.dry,
-		db: path.resolve(root, a.db ? String(a.db) : path.join('data', 'sibase.db')),
+		db: a.db ? path.resolve(root, String(a.db)) : (process.env.VPS_DB_PATH || path.resolve(root, 'data', 'sibase.db')),
 		out: a.out ? path.resolve(String(a.out)) : null,
 	};
 }
@@ -133,7 +133,7 @@ export async function run(o = options()) {
 	}
 
 	// Словарь тем и движок создаём один раз — в бесконечном режиме они переиспользуются между волнами
-	const index = o.discoverOnly ? null : buildIndex(o.db);
+	const index = o.discoverOnly ? null : await buildIndexAuto(o.db);
 	const localScanner = (!o.discoverOnly && (o.engine === 'local' || o.engine === 'hybrid'))
 		? createLocalScanner({ jobs: o.jobs, cookies: o.cookies, cookiesFromBrowser: o.cookiesFromBrowser })
 		: null;

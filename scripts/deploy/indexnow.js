@@ -153,12 +153,12 @@ async function sitemapUrls(origin) {
 	} = await import('../../cf/src/library/pages.js');
 
 	const db = remoteDatabase();
-	const assets = builtAssets();
-	const [rows, groups] = await Promise.all([listSitemap(db), listSubjectGroups(db, assets, ASSET_BASE)]);
-	const facets = await getFacets(db, assets, ASSET_BASE);
-	const [newest, authors] = await Promise.all([
-		getLandingNewest(assets, ASSET_BASE),
-		listAuthorPages(assets, ASSET_BASE),
+	const [rows, groups, facets, newest, authors] = await Promise.all([
+		listSitemap(db),
+		listSubjectGroups(db),
+		getFacets(db),
+		getLandingNewest(db),
+		listAuthorPages(db),
 	]);
 
 	const { parts } = buildSitemaps(rows, origin, {
@@ -273,15 +273,19 @@ function isTranslatedSection(url) {
 export async function pingIndexNow() {
 	console.log('\n───── IndexNow ─────');
 
-	const keyFile = path.join(root, 'web', `${INDEXNOW_KEY}.txt`);
+	const keyCandidates = [
+		path.join(root, 'web', `${INDEXNOW_KEY}.txt`),
+		path.join(root, 'cf', 'public', `${INDEXNOW_KEY}.txt`),
+	];
+	const keyFile = keyCandidates.find(file => fs.existsSync(file));
 
-	if (fs.readFileSync(keyFile, 'utf8').trim() !== INDEXNOW_KEY) {
-		console.error(`Ключ и файл разошлись: в web/${INDEXNOW_KEY}.txt лежит не тот ключ.`);
+	if (!keyFile || fs.readFileSync(keyFile, 'utf8').trim() !== INDEXNOW_KEY) {
+		console.error(`Ключ и файл разошлись: в web/${INDEXNOW_KEY}.txt (или cf/public/${INDEXNOW_KEY}.txt) лежит не тот ключ.`);
 		console.error('Поисковик проверяет их сверкой, и с таким расхождением пинг он отбросит.');
 		return;
 	}
 
-	const dbPath = path.join(root, 'data', 'sibase.db');
+	const dbPath = process.env.VPS_DB_PATH || path.join(root, 'data', 'sibase.db');
 
 	if (!fs.existsSync(dbPath)) {
 		console.log('Домашней базы нет — вспомнить, что уже отправляли, нечем. Пропускаем.');
@@ -291,11 +295,12 @@ export async function pingIndexNow() {
 	const origin = await siteOrigin();
 
 	if (!origin) {
-		console.log('Адрес сайта у Cloudflare не спросился — пинг отложен до следующей выкладки.');
+		console.log('Адрес сайта не спросился — пинг отложен до следующего запуска.');
 		return;
 	}
 
 	const db = new DatabaseSync(dbPath);
+	db.exec('PRAGMA busy_timeout = 5000;');
 
 	try {
 		const known = sentBefore(db);
@@ -374,4 +379,8 @@ export async function pingIndexNow() {
 	} finally {
 		db.close();
 	}
+}
+
+if (import.meta.filename === path.resolve(process.argv[1] ?? '')) {
+	await pingIndexNow();
 }

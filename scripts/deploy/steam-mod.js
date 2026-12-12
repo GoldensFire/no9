@@ -10,11 +10,11 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { root } from './options.js';
+import { stateDir } from './options.js';
 import { askRows } from './d1.js';
 
 /** Где лежит последняя привезённая копия ручных связок авторов ВК ↔ Steam. */
-export const STEAM_LINKS_FILE = path.join(root, '.wrangler', 'steam-author-links.json');
+export const STEAM_LINKS_FILE = path.join(stateDir, 'steam-author-links.json');
 
 /**
  * Прочитать последнюю сохранённую копию ручных связок авторов.

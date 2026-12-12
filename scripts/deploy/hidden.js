@@ -19,11 +19,11 @@
 
 import fs from 'node:fs';
 import path from 'node:path';
-import { root } from './options.js';
+import { stateDir } from './options.js';
 import { askRows } from './d1.js';
 
-/** Где лежит список. Тот же путь читает scripts/build-web.js. */
-export const HIDDEN_PACKS_FILE = path.join(root, '.wrangler', 'hidden-packs.json');
+/** Где лежит список. */
+export const HIDDEN_PACKS_FILE = path.join(stateDir, 'hidden-packs.json');
 
 /**
  * Где лежат снятые за то, что выложил их не автор: самозванец, дубликат
@@ -32,7 +32,7 @@ export const HIDDEN_PACKS_FILE = path.join(root, '.wrangler', 'hidden-packs.json
  * в src/indexer/authors.js). Снятые за плагиат сюда не попадают: плагиат
  * выкладывает тот, кто под ним подписался, и его страница — честный довод.
  */
-export const REUPLOAD_PACKS_FILE = path.join(root, '.wrangler', 'reupload-packs.json');
+export const REUPLOAD_PACKS_FILE = path.join(stateDir, 'reupload-packs.json');
 
 /**
  * Какие ярлыки снятия значат «выложил не автор». Ярлыки хозяин сайта заводит

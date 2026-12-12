@@ -247,6 +247,12 @@ CREATE TABLE IF NOT EXISTS pack_steam_dupes (
 CREATE INDEX IF NOT EXISTS ix_steam_dupes_group ON pack_steam_dupes (group_id);
 CREATE INDEX IF NOT EXISTS ix_steam_dupes_creator ON pack_steam_dupes (creator_id);
 
+CREATE TABLE IF NOT EXISTS pack_neighbors (
+	package_id INTEGER PRIMARY KEY REFERENCES packages (id) ON DELETE CASCADE,
+	data TEXT NOT NULL,
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS pack_prints (
 	package_id INTEGER PRIMARY KEY REFERENCES packages (id) ON DELETE CASCADE,
 	prints BLOB NOT NULL,
@@ -404,10 +410,12 @@ CREATE TABLE IF NOT EXISTS subject_icon_state (
  */
 export const LOCAL_USER_ID = -1;
 
-db.prepare(`
-	INSERT OR IGNORE INTO users (id, discord_id, username, global_name, avatar, created_at, seen_at)
-	VALUES (?, 'local', 'Этот компьютер', NULL, NULL, ?, ?)
-`).run(LOCAL_USER_ID, Date.now(), Date.now());
+if (!process.env.VPS_DB_PATH) {
+	db.prepare(`
+		INSERT OR IGNORE INTO users (id, discord_id, username, global_name, avatar, created_at, seen_at)
+		VALUES (?, 'local', 'Этот компьютер', NULL, NULL, ?, ?)
+	`).run(LOCAL_USER_ID, Date.now(), Date.now());
+}
 
 // Дозаливка колонок в базы, созданные более ранней версией.
 //

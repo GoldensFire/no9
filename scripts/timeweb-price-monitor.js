@@ -7,7 +7,7 @@
 //
 // Запуск: node --no-warnings scripts/timeweb-price-monitor.js
 
-import { readFile, writeFile, rename } from 'node:fs/promises';
+import { mkdir, readFile, writeFile, rename } from 'node:fs/promises';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 
@@ -40,6 +40,13 @@ function sleep(ms) {
 }
 
 async function readToken() {
+	if (process.env.TIMEWEB_TOKEN) {
+		const envToken = process.env.TIMEWEB_TOKEN.trim().replace(/^Bearer\s+/i, '').trim();
+		if (envToken.length >= 20) {
+			return envToken;
+		}
+	}
+
 	const raw = await readFile(tokenPath, 'utf8');
 	const line = raw
 		.replace(/^\uFEFF/, '')
@@ -496,6 +503,7 @@ async function main() {
 
 	printSummary(snapshot, diffSnapshots(previous, snapshot));
 
+	await mkdir(path.dirname(snapshotPath), { recursive: true });
 	const temporaryPath = `${snapshotPath}.tmp`;
 	await writeFile(temporaryPath, `${JSON.stringify(snapshot, null, 2)}\n`, 'utf8');
 	await rename(temporaryPath, snapshotPath);
