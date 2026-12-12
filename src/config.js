@@ -307,8 +307,8 @@ export const config = {
 	 * Если задан GEMINI_PROXY_URL или OUTBOUND_RELAY_URL — запросы к
 	 * generativelanguage.googleapis.com идут через relay с заголовком X-Relay-Secret.
 	 */
-	geminiProxyUrl: (process.env.GEMINI_PROXY_URL || process.env.OUTBOUND_RELAY_URL || '').trim().replace(/\/+$/, ''),
-	geminiProxySecret: (process.env.GEMINI_PROXY_SECRET || process.env.OUTBOUND_RELAY_SECRET || '').trim(),
+	geminiProxyUrl: (process.env.GEMINI_PROXY_URL || process.env.OUTBOUND_RELAY_URL || process.env.OUTBOUND_PROXY_URL || '').trim().replace(/\/+$/, ''),
+	geminiProxySecret: (process.env.GEMINI_PROXY_SECRET || process.env.OUTBOUND_RELAY_SECRET || process.env.OUTBOUND_PROXY_SECRET || '').trim(),
 
 	/**
 	 * Сколько тем отправлять одним запросом. Больше — дешевле (суточный лимит

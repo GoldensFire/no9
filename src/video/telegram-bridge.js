@@ -156,13 +156,22 @@ export function parseTelegramPreviewHtml(html, slug = '') {
 
 /** Прочитать публичную ленту https://t.me/s/<slug> (последние ~20 постов). */
 export async function fetchTelegramPosts(slug) {
-	const url = `https://t.me/s/${encodeURIComponent(slug)}`;
+	const target = `https://t.me/s/${encodeURIComponent(slug)}`;
+	const relayUrl = (process.env.OUTBOUND_RELAY_URL || process.env.OUTBOUND_PROXY_URL || '').trim().replace(/\/+$/, '');
+	const relaySecret = (process.env.OUTBOUND_RELAY_SECRET || process.env.OUTBOUND_PROXY_SECRET || '').trim();
+	const useRelay = Boolean(relayUrl && relaySecret);
+	const url = useRelay ? `${relayUrl}/?url=${encodeURIComponent(target)}` : target;
+	const headers = { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml' };
+	if (useRelay) headers['X-Relay-Secret'] = relaySecret;
+
 	const r = await fetch(url, {
-		headers: { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml' },
+		headers,
 		redirect: 'follow',
 		signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
 	});
-	if (r.status === 404 || r.status === 410) return { ok: false, status: r.status, posts: [] };
+	if (r.status === 404 || r.status === 410 || (r.status >= 300 && r.status < 400)) {
+		return { ok: false, status: r.status, posts: [] };
+	}
 	if (!r.ok) throw new Error(`Telegram HTTP ${r.status}`);
 	const html = await r.text();
 	return { ok: true, status: r.status, posts: parseTelegramPreviewHtml(html, slug) };
