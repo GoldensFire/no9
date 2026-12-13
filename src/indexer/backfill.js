@@ -103,7 +103,7 @@ export async function fetchPrints() {
 	const pending = db.prepare(`
 		SELECT p.id, p.url, p.file_name, p.source_key, p.name, p.theme_count FROM packages p
 		LEFT JOIN pack_prints q ON q.package_id = p.id
-		WHERE (p.status = 'ok' OR p.status = 'copy')${missing}${target.where}
+		WHERE p.status IN ('ok', 'staged', 'copy')${missing}${target.where}
 		ORDER BY p.id
 	`);
 
@@ -234,7 +234,7 @@ export async function fetchDurations() {
 		SELECT p.id, p.url, p.file_name, p.source_key, p.name, p.media_at, p.indexed_at
 		FROM packages p
 		LEFT JOIN pack_duration d ON d.package_id = p.id
-		WHERE p.status = 'ok'${missing}${target.where}
+		WHERE p.status IN ('ok', 'staged')${missing}${target.where}
 		ORDER BY CASE WHEN d.package_id IS NULL OR d.measured_at < COALESCE(p.indexed_at, 0) THEN 0 ELSE 1 END,
 			${NEWEST_FIRST}
 	`);
@@ -344,7 +344,7 @@ export async function fetchFormats() {
 	const pending = db.prepare(`
 		SELECT p.id, p.url, p.file_name, p.source_key, p.name FROM packages p
 		LEFT JOIN pack_formats f ON f.package_id = p.id
-		WHERE p.status = 'ok'${missing}${target.where}
+		WHERE p.status IN ('ok', 'staged')${missing}${target.where}
 		ORDER BY p.id
 	`);
 
@@ -410,7 +410,7 @@ export async function fetchHyx() {
 
 	const pending = db.prepare(`
 		SELECT p.id, p.url, p.file_name, p.source_key, p.name, p.authors FROM packages p
-		WHERE p.status = 'ok'${missing}${target.where}
+		WHERE p.status IN ('ok', 'staged')${missing}${target.where}
 		ORDER BY p.id
 	`);
 
@@ -485,7 +485,7 @@ export async function fetchSpecials() {
 
 	const pending = db.prepare(`
 		SELECT p.id, p.url, p.file_name, p.source_key, p.name FROM packages p
-		WHERE p.status = 'ok'${missing}${target.where}
+		WHERE p.status IN ('ok', 'staged')${missing}${target.where}
 		ORDER BY p.id
 	`);
 

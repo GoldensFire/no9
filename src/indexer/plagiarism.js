@@ -266,7 +266,7 @@ export async function computePlagiarismReview({
 		SELECT DISTINCT TRIM(p.vk_author_url) AS vk_url, TRIM(ps.creator_id) AS creator_id
 		FROM pack_steam ps
 		JOIN packages p ON p.id = ps.target_package_id
-		WHERE ps.state = 'ok' AND p.status = 'ok'
+		WHERE ps.state = 'ok' AND p.status IN ('ok', 'staged')
 			AND p.vk_author_url IS NOT NULL AND TRIM(p.vk_author_url) <> ''
 			AND ps.creator_id IS NOT NULL AND TRIM(ps.creator_id) <> ''
 	`).all();
@@ -342,7 +342,7 @@ export async function computePlagiarismReview({
 			(SELECT CASE WHEN COUNT(*) = 1 THEN MIN(pa.canon_key) END FROM pack_authors pa
 				WHERE pa.package_id = p.id) AS canon_key
 		FROM packages p LEFT JOIN pack_prints q ON q.package_id = p.id
-		WHERE p.status = 'ok' ORDER BY p.id
+		WHERE p.status IN ('ok', 'staged') ORDER BY p.id
 	`).iterate();
 
 	return reviewPlagiarism(rows, config, { vkToSteam, immuneIds, steamAuthorLinks, withQuestions });
@@ -365,7 +365,7 @@ export async function checkPlagiarism() {
 
 	/** Кому приговор записывается. null — всем; сузить может только `--packs`/`--authors`. */
 	const only = target.where
-		? new Set(db.prepare(`SELECT p.id FROM packages p WHERE p.status = 'ok'${target.where}`)
+		? new Set(db.prepare(`SELECT p.id FROM packages p WHERE p.status IN ('ok', 'staged')${target.where}`)
 			.all(...target.params).map(row => row.id))
 		: null;
 
@@ -378,7 +378,7 @@ export async function checkPlagiarism() {
 	// того, у кого списали
 	const stale = db.prepare(`SELECT COUNT(*) AS c FROM packages p
 		LEFT JOIN pack_prints q ON q.package_id = p.id
-		WHERE p.status = 'ok' AND (p.plagiarism_at IS NULL
+		WHERE p.status IN ('ok', 'staged') AND (p.plagiarism_at IS NULL
 			OR p.plagiarism_at < COALESCE(p.indexed_at, 0)
 			OR p.plagiarism_at < COALESCE(q.parsed_at, 0))${target.where}`)
 		.get(...target.params).c;
@@ -415,7 +415,7 @@ export async function checkPlagiarism() {
 	// Отметка «проверен» всем разом, одним запросом. Проверены-то все — приговор
 	// получают единицы, и заводить на каждый пак по запросу ради одного числа
 	// значило бы одиннадцать тысяч записей вместо одной
-	db.prepare(`UPDATE packages SET plagiarism_at = ? WHERE status = 'ok'${scope}`).run(now, ...target.params);
+	db.prepare(`UPDATE packages SET plagiarism_at = ? WHERE status IN ('ok', 'staged')${scope}`).run(now, ...target.params);
 
 	/**
 	 * Приговор одному паку вместе с метками у его тем — обеими сразу.
@@ -496,7 +496,7 @@ export async function checkPlagiarism() {
 	// за этим нет (см. MUTE в src/plagiarism.js)
 	const stalePrints = db.prepare(`SELECT COUNT(*) AS c FROM packages p
 		JOIN pack_prints q ON q.package_id = p.id
-		WHERE p.status = 'ok' AND q.prints IS NOT NULL
+		WHERE p.status IN ('ok', 'staged') AND q.prints IS NOT NULL
 			AND COALESCE(q.version, 1) < ${PRINTS_VERSION}`).get().c;
 
 	if (stalePrints > 0) {

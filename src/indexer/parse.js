@@ -486,7 +486,7 @@ export async function fetchLogos() {
 
 	const pending = db.prepare(`
 		SELECT p.id, p.url, p.file_name, p.source_key, p.name, p.logo_state, p.logo_file FROM packages p
-		WHERE p.status = 'ok'${missing}${target.where}
+		WHERE p.status IN ('ok', 'staged')${missing}${target.where}
 		ORDER BY p.id
 	`);
 

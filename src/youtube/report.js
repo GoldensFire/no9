@@ -2,6 +2,7 @@
 // и подробности по каждому ролику в JSON.
 
 import fs from 'node:fs';
+import { markdownToConsole } from '../video/report.js';
 
 const hm = t => `${Math.floor(t / 3600)}:${String(Math.floor(t / 60) % 60).padStart(2, '0')}`;
 const day = ms => (ms ? new Date(ms).toISOString().slice(0, 10) : '—');
@@ -81,10 +82,7 @@ export function markdown({ alive, bridge, discovery, results, index, took, stopp
 
 export function writeSummary(md) {
 	if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md + '\n');
-	// В консоли убираем markdown-ссылки на видео ([label](https://...)) → label,
-	// чтобы длинные URL не засоряли вывод.
-	const consoleText = String(md).replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1');
-	console.log('\n' + consoleText);
+	console.log('\n' + markdownToConsole(md));
 }
 
 export function details({ video, res, source }) {

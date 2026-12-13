@@ -89,7 +89,7 @@ const resurrectSteamPackage = db.prepare(`
 
 const burySteamOnlyPackage = db.prepare(`
 	UPDATE packages SET status = 'dead', error = ?, recheck = 0
-	WHERE id = ? AND url = '' AND status IN ('ok', 'new', 'copy')
+	WHERE id = ? AND url = '' AND status IN ('ok', 'staged', 'new', 'copy')
 `);
 
 const promoteOtherPrimary = db.prepare(`

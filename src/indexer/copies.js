@@ -573,7 +573,7 @@ export function markCopies() {
 		FROM packages p
 		LEFT JOIN pack_prints q ON q.package_id = p.id
 		LEFT JOIN pack_steam ps ON ps.package_id = p.id
-		WHERE p.status = 'ok' OR p.status = 'copy'
+		WHERE p.status IN ('ok', 'staged', 'copy')
 		ORDER BY p.id
 	`).all();
 

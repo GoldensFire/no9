@@ -384,8 +384,39 @@ function recalcLanguages() {
 	say('recalc', `язык пака: проверено по темам ${rows.length}, переписано ${changed}`);
 }
 
+/**
+ * Выдержка новых паков до разметки Gemini (не дольше 2 суток).
+ *
+ * Новые паки после разбора попадают в status = 'staged' и скрыты от сайта,
+ * пока их не разметит Gemini (updateTopics сразу переводит их в 'ok').
+ * Если за двое суток разметка так и не случилась (например, кончилась квота
+ * или не было ответа API), пак всё равно выпускается на сайт, чтобы не
+ * пропадать в очереди навсегда.
+ */
+const STAGED_MAX_WAIT_MS = 2 * 86400 * 1000;
+
+function recalcStaged() {
+	const target = targetSql();
+	const cutoff = Date.now() - STAGED_MAX_WAIT_MS;
+
+	const byAi = db.prepare(`UPDATE packages AS p SET status = 'ok'
+		WHERE p.status = 'staged' AND p.topics_at IS NOT NULL${target.where}`).run(...target.params).changes;
+
+	const byTimeout = db.prepare(`UPDATE packages AS p SET status = 'ok'
+		WHERE p.status = 'staged' AND p.topics_at IS NULL
+			AND COALESCE(NULLIF(p.indexed_at, 0), NULLIF(p.vk_ts, 0), 0) <= ?${target.where}`).run(cutoff, ...target.params).changes;
+
+	const waiting = db.prepare(`SELECT COUNT(*) AS c FROM packages p
+		WHERE p.status = 'staged'${target.where}`).get(...target.params).c;
+
+	if (byAi > 0 || byTimeout > 0 || waiting > 0) {
+		say('recalc', `выпуск после Gemini: по разметке ${byAi}, по сроку (>2 дн.) ${byTimeout}, ещё ждут ${waiting}`);
+	}
+}
+
 /** Общий пересчёт по сохранённым данным: и уровни, и ярлыки, и чужие ссылки, и названия. */
 export function recalcAll() {
+	recalcStaged();
 	recalcLevels();
 	recalcTopics();
 	recalcOffsite();

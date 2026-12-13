@@ -190,7 +190,7 @@ export async function refreshTopics() {
 	const priority = priorityOrderSql('topics');
 	const pending = db.prepare(`
 		SELECT p.id, p.name, p.rounds FROM packages p
-		WHERE p.status = 'ok' AND p.rounds <> '[]' ${condition}${target.where}
+		WHERE p.status IN ('ok', 'staged') AND p.rounds <> '[]' ${condition}${target.where}
 		ORDER BY ${priority.order}
 	`);
 
@@ -275,7 +275,7 @@ export async function refreshSummaries() {
 	const priority = priorityOrderSql('summary');
 	const pending = db.prepare(`
 		SELECT p.id, p.name, p.rounds, p.comment_text, p.language FROM packages p
-		WHERE p.status = 'ok' ${condition}${target.where}
+		WHERE p.status IN ('ok', 'staged') ${condition}${target.where}
 		ORDER BY ${priority.order}
 	`);
 
@@ -450,7 +450,7 @@ export async function refreshAnalysis() {
 	// (см. PACK_CONTEXT в src/gemini/summary.js)
 	const pending = db.prepare(`
 		SELECT p.id, p.name, p.rounds, p.comment_text, p.language FROM packages p
-		WHERE p.status = 'ok' AND (${needTopics} OR ${needSummary})${target.where}
+		WHERE p.status IN ('ok', 'staged') AND (${needTopics} OR ${needSummary})${target.where}
 		ORDER BY ${priority.order}
 	`);
 

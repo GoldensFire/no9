@@ -81,10 +81,29 @@ export function markdown({ heading, videoUrl, alive, bridge, discovery, results,
 	return out.join('\n');
 }
 
+export function markdownToConsole(md) {
+	return String(md)
+		.replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1')
+		.replace(/<br\s*\/?>\s*<sub>([\s\S]*?)<\/sub>/gi, ' ($1)')
+		.replace(/<sub>([\s\S]*?)<\/sub>/gi, '$1')
+		.replace(/<br\s*\/?>/gi, '; ')
+		.replace(/<\/?[a-z][^>]*>/gi, '')
+		.replace(/\\\|/g, '|')
+		.replace(/\*\(([^)]+)\)\*/g, '($1)')
+		.split('\n')
+		.filter(line => !/^\|\s*[-:]+\s*(\|\s*[-:]+\s*)+\|?\s*$/.test(line))
+		.map(line => {
+			if (line.startsWith('| ') && line.endsWith(' |')) {
+				return line.slice(2, -2).split(' | ').map(s => s.trim()).join(' | ');
+			}
+			return line.replace(/^##\s+/, '=== ').replace(/^>\s*/, '');
+		})
+		.join('\n');
+}
+
 export function writeSummary(md) {
 	if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md + '\n');
-	const consoleText = String(md).replace(/\[([^\]]+)\]\(https?:\/\/[^)]+\)/g, '$1');
-	console.log('\n' + consoleText);
+	console.log('\n' + markdownToConsole(md));
 }
 
 export function details({ video, res, source }) {

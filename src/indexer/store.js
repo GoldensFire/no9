@@ -86,7 +86,7 @@ export const rebindDocument = db.prepare(`
 	UPDATE packages SET
 		source_key = ?, url = ?, file_name = ?, file_ts = ?,
 		recheck = 1, error = NULL, topics_at = NULL, summary_at = NULL,
-		status = CASE WHEN status = 'ok' THEN 'ok' ELSE 'new' END
+		status = CASE WHEN status IN ('ok', 'staged') THEN status ELSE 'new' END
 	WHERE id = ?
 `);
 
@@ -143,7 +143,8 @@ export const updateParsed = db.prepare(`
 		theme_count = ?, special_count = ?, special_stat = ?, content_stat = ?, rounds = ?,
 		media_own = ?, media_offsite = ?, logo_file = ?, logo_state = ?, obscene = ?,
 		hyx_files = ?, hyx_detail = ?,
-		status = 'ok', error = NULL, recheck = 0, indexed_at = ?
+		status = CASE WHEN status = 'ok' OR topics_at IS NOT NULL THEN 'ok' ELSE 'staged' END,
+		error = NULL, recheck = 0, indexed_at = ?
 	WHERE id = ?
 `);
 
@@ -174,7 +175,8 @@ export const updateTopics = db.prepare(`
 		genres = ?, genre_topic = ?,
 		forms = ?, form_topic = ?, form_coverage = ?,
 		decades = ?, decade_coverage = ?, origins = ?, origin_coverage = ?,
-		topics_at = ?, topics_model = ?, topics_version = ${TOPICS_VERSION} WHERE id = ?
+		topics_at = ?, topics_model = ?, topics_version = ${TOPICS_VERSION},
+		status = CASE WHEN status = 'staged' THEN 'ok' ELSE status END WHERE id = ?
 `);
 
 const updateSummary = db.prepare(`

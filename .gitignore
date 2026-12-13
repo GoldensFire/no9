@@ -36,6 +36,10 @@ data/nightly/
 # Снимок ежедневного мониторинга цен Timeweb: сравнение идёт с прошлым днём
 data/timeweb-price-monitor.json*
 
+# Замок автоматической брони: после успеха новых заказов быть не должно
+data/timeweb-booked.json*
+data/timeweb-booking.lock
+
 # Локальные записи live-стримов (Вариант B): гигабайты видео на диске ПК
 data/recordings/
 

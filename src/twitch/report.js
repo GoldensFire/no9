@@ -2,6 +2,7 @@
 // и, по желанию, подробности файлом JSON — для подгонки порогов.
 
 import fs from 'node:fs';
+import { markdownToConsole } from '../video/report.js';
 
 const hm = t => `${Math.floor(t / 3600)}:${String(Math.floor(t / 60) % 60).padStart(2, '0')}`;
 const day = ms => new Date(ms).toISOString().slice(5, 10).split('-').reverse().join('.');
@@ -63,7 +64,7 @@ export function markdown({ alive, discovery, results, index, took }) {
 
 export function writeSummary(md) {
 	if (process.env.GITHUB_STEP_SUMMARY) fs.appendFileSync(process.env.GITHUB_STEP_SUMMARY, md + '\n');
-	console.log('\n' + md);
+	console.log('\n' + markdownToConsole(md));
 }
 
 /** Подробности по записи для файла JSON: темы с временем и видами. */

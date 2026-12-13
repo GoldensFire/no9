@@ -155,7 +155,10 @@ const budget = Number(process.argv.find(arg => arg.startsWith('--minutes='))?.sp
  * она укладывается в считаные минуты, но зависит от чужой стороны, и запас
  * нужен именно на её медленный день.
  */
-const DEPLOY_RESERVE = 20;
+const DEPLOY_RESERVE = vpsLocal ? 2 : 20;
+const INDEXER_NODE_FLAGS = vpsLocal
+	? ['--no-warnings', `--max-old-space-size=${Math.max(384, Number(process.env.VPS_INDEXER_HEAP_MB) || 512)}`]
+	: ['--no-warnings'];
 
 /**
  * «Только свежее»: сделать первый проход и на нём закончить, не трогая
@@ -325,23 +328,53 @@ function run(command, args) {
 		// а оболочка Windows разбирает строку по пробелам сама и находит там
 		// несуществующую программу «C:\Program». Запускать здесь нечего, кроме
 		// самого Node, — оболочка не нужна вовсе, и без неё пробелы не мешают.
+		//
+		// Индексатор печатает отчёт о ходе работы отдельной разметкой — она нужна
+		// странице обновления, а в файле только мусорит. Если ночь запущена
+		// из /admin (где стоит FIREPACKS_GUI=1), снимаем переменную у дочернего
+		// процесса, чтобы в .log не попадали строки ` progress {...}`.
+		const childEnv = { ...process.env };
+		delete childEnv.FIREPACKS_GUI;
+
 		const child = spawn(command, args, {
 			cwd: root,
-			// Индексатор печатает отчёт о ходе работы отдельной разметкой — она нужна
-			// странице обновления, а в файле только мусорит. Здесь её нет: переменная
-			// FIREPACKS_GUI не ставится, и он пишет обычными словами.
-			env: { ...process.env },
+			env: childEnv,
 		});
 
+		const errTail = [];
+		let errBuf = '';
+
 		child.stdout.on('data', chunk => log.write(chunk));
-		child.stderr.on('data', chunk => log.write(chunk));
+		child.stderr.on('data', chunk => {
+			log.write(chunk);
+			errBuf += chunk.toString('utf8');
+			const lines = errBuf.split(/\r?\n/);
+			errBuf = lines.pop() ?? '';
+			for (const line of lines) {
+				const trimmed = line.trim();
+				if (trimmed) {
+					errTail.push(trimmed);
+					if (errTail.length > 15) errTail.shift();
+				}
+			}
+		});
 
 		child.on('error', error => {
 			say(`не вышло запустить: ${error.message}`);
 			resolve(1);
 		});
 
-		child.on('close', code => resolve(code ?? 1));
+		child.on('close', code => {
+			const exitCode = code ?? 1;
+			if (errBuf.trim()) {
+				errTail.push(errBuf.trim());
+				if (errTail.length > 15) errTail.shift();
+			}
+			if (exitCode !== 0 && errTail.length > 0) {
+				say(`Последние строки stderr:\n  ${errTail.join('\n  ')}`);
+			}
+			resolve(exitCode);
+		});
 	});
 }
 
@@ -481,7 +514,7 @@ if (pendingRescans.length > 0) {
 		say(`Перескан по заявке админа: паки ${packIds.join(', ')} моделью ${model}.`);
 		const batchStartedAt = Date.now();
 		const code = await run(process.execPath, [
-			'--no-warnings', 'src/indexer.js',
+			...INDEXER_NODE_FLAGS, 'src/indexer.js',
 			'--steps=topics,summary,recalc',
 			`--packs=${packIds.join(',')}`,
 			`--model=${model}`,
@@ -533,7 +566,7 @@ if (doFresh) {
 		? ['--steam-check']
 		: [];
 
-	const fresh = await run(process.execPath, ['--no-warnings', 'src/indexer.js',
+	const fresh = await run(process.execPath, [...INDEXER_NODE_FLAGS, 'src/indexer.js',
 		`--steps=${FRESH_STEPS}`, `--fresh=${freshDays}`, `--minutes=${timeLeft()}`, NIGHT_MODEL,
 		...(onlyFresh ? [TAIL, HOUR_FALLBACK] : []), ...steamCheckArg, ...indexerArgs]);
 
@@ -585,7 +618,7 @@ if (!onlyFresh) {
 	const restArgs = doFresh
 		? [`--steps=${REST_STEPS}`, `--minutes=${timeLeft()}`, ...REST_ORDER, NIGHT_MODEL, ...indexerArgs]
 		: [`--minutes=${timeLeft()}`, ...REST_ORDER, NIGHT_MODEL, ...indexerArgs];
-	const indexed = await run(process.execPath, ['--no-warnings', 'src/indexer.js', ...restArgs]);
+	const indexed = await run(process.execPath, [...INDEXER_NODE_FLAGS, 'src/indexer.js', ...restArgs]);
 
 	if (indexed !== 0) {
 		say(`Индексатор завершился с кодом ${indexed}. Наверх ничего не выкладываем: `

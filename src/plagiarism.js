@@ -347,6 +347,81 @@ export function decodePrints(blob, version = PRINTS_VERSION) {
 }
 
 /**
+ * Место вопроса одним числом: раунд в старших шестнадцати битах, тема —
+ * в младших. Так пересмотр держит в памяти полтора миллиона мест не
+ * объектами {round, theme}, а голыми числами — это сотня с лишним мегабайт
+ * разницы, и на сервере с гигабайтом памяти ночной обход падал как раз
+ * на ней (см. decodeForReview).
+ */
+const placeKey = (round, theme) => round * 65536 + theme;
+
+/** Число места обратно в {round, theme} — для тех, кто читает находки снаружи. */
+const placeOf = key => ({ round: Math.floor(key / 65536), theme: key % 65536 });
+
+/**
+ * Места вопроса в свёртке, разложенной для пересмотра: у вопроса, стоящего
+ * в паке однажды (а это почти все), там лежит одно число, и только у повторов —
+ * список чисел.
+ */
+const placeKeys = value => (typeof value === 'number' ? [value] : value);
+
+/**
+ * То же, что decodePrints, но экономно — для полного пересмотра базы,
+ * где разом разложены все пятнадцать тысяч паков.
+ *
+ * Отличия только в виде, не в содержании:
+ * - место вопроса — число placeKey, а не объект; у единственного места — само
+ *   число, без списка вокруг;
+ * - ключи themeSizes — те же числа placeKey, а не строки «раунд:тема»;
+ * - нулевой вес не записывается вовсе: читают его везде как `?? 0`, и ноль
+ *   и «нет записи» значат одно и то же. Вес, как и в decodePrints, берётся
+ *   у первого места отпечатка.
+ */
+function decodeForReview(blob, version = PRINTS_VERSION) {
+	const byPrint = new Map();
+	const themeSizes = new Map();
+	const weights = new Map();
+	const record = recordSize(version);
+
+	if (!blob || blob.length < record) {
+		return { byPrint, themeSizes, weights };
+	}
+
+	const buffer = Buffer.isBuffer(blob) ? blob : Buffer.from(blob.buffer, blob.byteOffset, blob.byteLength);
+
+	for (let at = 0; at + record <= buffer.length; at += record) {
+		const fp = buffer.readBigUInt64BE(at);
+		const key = placeKey(buffer.readUInt16BE(at + 8), buffer.readUInt16BE(at + 10));
+
+		themeSizes.set(key, (themeSizes.get(key) ?? 0) + 1);
+
+		if (fp === MUTE) {
+			continue;
+		}
+
+		const known = byPrint.get(fp);
+
+		if (known === undefined) {
+			byPrint.set(fp, key);
+
+			if (record >= RECORD) {
+				const weight = buffer.readUInt32BE(at + 12);
+
+				if (weight !== 0) {
+					weights.set(fp, weight);
+				}
+			}
+		} else if (typeof known === 'number') {
+			byPrint.set(fp, [known, key]);
+		} else {
+			known.push(key);
+		}
+	}
+
+	return { byPrint, themeSizes, weights };
+}
+
+/**
  * Один ли это файл. По весу — то есть по размеру приложенных к вопросу файлов
  * в байтах.
  *
@@ -601,7 +676,7 @@ function hasAnyKey(linkedKeys, entry) {
  * не держится.
  */
 function toEntry(row, vkToSteam = null, immuneIds = null, steamAuthorLinks = null) {
-	const { byPrint, themeSizes, weights } = decodePrints(row.prints, row.prints_version ?? 1);
+	const { byPrint, themeSizes, weights } = decodeForReview(row.prints, row.prints_version ?? 1);
 	const url = (row.vk_author_url ?? '').trim();
 	const steamCreators = new Set(
 		String(row.steam_creators ?? '')
@@ -720,18 +795,22 @@ export function reviewPlagiarism(rows, limits, {
 	}
 
 	// Кто где встречается. Ключ — отпечаток вопроса, значение — паки, в которых
-	// он есть. Миллион с лишним ключей и столько же коротких списков: это
-	// и есть та самая «разложенная в память база»
+	// он есть. Полтора миллиона ключей: это и есть та самая «разложенная
+	// в память база». Большинство вопросов стоит в одном-единственном паке,
+	// и у таких значение — сам пак, без списка вокруг: список из одного
+	// элемента стоил бы ещё полсотни байт на каждый такой вопрос
 	const holders = new Map();
 
 	for (const entry of entries) {
 		for (const fp of entry.questions.keys()) {
 			const known = holders.get(fp);
 
-			if (known) {
+			if (known === undefined) {
+				holders.set(fp, entry);
+			} else if (Array.isArray(known)) {
 				known.push(entry);
 			} else {
-				holders.set(fp, [entry]);
+				holders.set(fp, [known, entry]);
 			}
 		}
 	}
@@ -744,7 +823,7 @@ export function reviewPlagiarism(rows, limits, {
 	const common = new Set();
 
 	for (const [fp, list] of holders) {
-		if (list.length >= limits.plagiarismCommonPacks) {
+		if (Array.isArray(list) && list.length >= limits.plagiarismCommonPacks) {
 			common.add(fp);
 		}
 	}
@@ -753,7 +832,9 @@ export function reviewPlagiarism(rows, limits, {
 	// один раз здесь, а не ищем самого раннего на каждый вопрос каждого пака:
 	// дальше остаётся сравнение двух пар чисел
 	for (const list of holders.values()) {
-		list.sort((a, b) => (earlier(a, b) ? -1 : earlier(b, a) ? 1 : 0));
+		if (Array.isArray(list)) {
+			list.sort((a, b) => (earlier(a, b) ? -1 : earlier(b, a) ? 1 : 0));
+		}
 	}
 
 	const verdicts = new Map();
@@ -810,9 +891,11 @@ export function reviewPlagiarism(rows, limits, {
 			// перевыложить собственный пак со второго аккаунта — не воровство.
 			// Разошедшийся вес пропускается так же молча: имя файла и ответ
 			// сошлись, а файл разный, — значит, это не тот же вопрос (см. sameWeight)
-			const donor = holders.get(fp).find(other => earlier(other, entry)
+			const fits = other => earlier(other, entry)
 				&& !samePerson(other, entry)
-				&& sameWeight(weight, other.weights.get(fp) ?? 0));
+				&& sameWeight(weight, other.weights.get(fp) ?? 0);
+			const held = holders.get(fp);
+			const donor = Array.isArray(held) ? held.find(fits) : (fits(held) ? held : undefined);
 
 			if (!donor) {
 				continue;
@@ -901,7 +984,7 @@ export function reviewPlagiarism(rows, limits, {
 		const donorThemes = new Map();
 
 		for (const { fp, donor } of marks) {
-			const here = entry.questions.get(fp);
+			const here = placeKeys(entry.questions.get(fp));
 
 			// Темы, где этот вопрос уже засчитан как отдельный. Вопрос, поставленный
 			// в тему трижды, — три места, но один вопрос: у донора он стоит
@@ -909,12 +992,11 @@ export function reviewPlagiarism(rows, limits, {
 			// паков не спорили между собой, тема помнит и то, и другое
 			const counted = new Set();
 
-			for (const place of here) {
+			for (const key of here) {
 				questions++;
 
-				const key = `${place.round}:${place.theme}`;
 				const known = themes.get(key)
-					?? { round: place.round, theme: place.theme, borrowed: 0, donors: new Map(), distinct: new Map() };
+					?? { ...placeOf(key), borrowed: 0, donors: new Map(), distinct: new Map() };
 
 				known.borrowed++;
 				known.donors.set(donor, (known.donors.get(donor) ?? 0) + 1);
@@ -936,9 +1018,8 @@ export function reviewPlagiarism(rows, limits, {
 
 			const noted = new Set();
 
-			for (const place of donor.questions.get(fp)) {
-				const key = `${place.round}:${place.theme}`;
-				const known = mine.get(key) ?? { round: place.round, theme: place.theme, n: 0, x: 0 };
+			for (const key of placeKeys(donor.questions.get(fp))) {
+				const known = mine.get(key) ?? { ...placeOf(key), n: 0, x: 0 };
 
 				known.n++;
 
@@ -1074,8 +1155,8 @@ export function reviewPlagiarism(rows, limits, {
 				donorId: donor.id,
 				donorName: donor.name,
 				weight: entry.weights.get(fp) ?? 0,
-				places: entry.questions.get(fp) ?? [],
-				donorPlaces: donor.questions.get(fp) ?? [],
+				places: placeKeys(entry.questions.get(fp) ?? []).map(placeOf),
+				donorPlaces: placeKeys(donor.questions.get(fp) ?? []).map(placeOf),
 			}));
 		}
 

@@ -45,7 +45,7 @@ export async function refreshStats(scope = 'all') {
 	const pending = db.prepare(`
 		SELECT p.id, p.name, p.authors
 		FROM packages p
-		WHERE p.status = 'ok' AND p.name IS NOT NULL ${fresh}${target.where}
+		WHERE p.status IN ('ok', 'staged') AND p.name IS NOT NULL ${fresh}${target.where}
 		ORDER BY p.id
 	`);
 
