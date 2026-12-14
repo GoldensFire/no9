@@ -25,6 +25,7 @@ import { contentTs, decodePrints } from '../plagiarism.js';
 import { say } from './progress.js';
 import { targetSql } from './queue.js';
 import { markSteamDupes } from './steam-dupes.js';
+import { readVerifiedAccountLinks, restorePackEngagement, sameVerifiedOwner } from './pack-restore.js';
 
 // ————— пороги склейки —————
 
@@ -35,11 +36,12 @@ const VK_SIZE_SPREAD = 0.005;
 const VK_QUESTION_SPREAD = 0.03;
 
 /**
- * Допуск расхождения веса для кросс-источниковых (ВК ↔ Steam) и Steam-пар (5%).
- * По живым замерам реальные дубли GoldensFire / «кринж солянка №5» расходятся
- * на 0,75%–0,90% из-за правок и пересжатия медиа — 0,5% их пропускал.
+ * Допуск расхождения веса для кросс-источниковых (ВК ↔ Steam) и Steam-пар.
+ * При пересжатии медиа между ВК и Steam архив нередко расходится на 15–30%
+ * при 80–90% общих отпечатков вопросов (например, «Солянка #4 Celestial SiGame»:
+ * 69.5 МБ в Steam vs 86.6 МБ в ВК, 89/101 общих вопросов).
  */
-const STEAM_SIZE_SPREAD = 0.05;
+const STEAM_SIZE_SPREAD = 0.35;
 
 /** Допуск расхождения числа вопросов для уровня 2 (ВК ↔ Steam / Steam ↔ Steam). */
 const STEAM_QUESTION_SPREAD = 0.05;
@@ -294,17 +296,37 @@ function printsCommon(a, b) {
 }
 
 /** Уровень 1б / 2: сравнение внутри корзины (одинаковые автор и название). */
-function sameBucketContent(a, b) {
-	if (a.nameKey !== b.nameKey || a.authorsKey !== b.authorsKey) {
+function sameBucketContent(a, b, verifiedLinks = null) {
+	if (a.nameKey !== b.nameKey) {
 		return false;
+	}
+
+	const sameAuth = a.authorsKey === b.authorsKey
+		|| (a.canonKeys?.size > 0 && b.canonKeys?.size > 0 && [...a.canonKeys].some(k => b.canonKeys.has(k)));
+
+	if (!sameAuth) {
+		return false;
+	}
+
+	const crossSource = a.isSteam !== b.isSteam;
+	const crossOrSteam = a.isSteam || b.isSteam;
+	const template = isTemplateName(a.nameKey);
+
+	// Авторизованный автор с привязанными ВК и Steam выложил один и тот же пак
+	// на обе площадки с тем же нешаблонным названием и автором: пережатие медиа
+	// и мелкие правки не должны оставлять их двумя разными карточками.
+	if (crossSource && !template && sameVerifiedOwner(a, b, verifiedLinks)) {
+		if (a.printsVersion === b.printsVersion && a.prints.size > 0 && b.prints.size > 0) {
+			const total = Math.max(a.prints.size, b.prints.size);
+			return printsCommon(a, b) / total >= 0.5;
+		}
+		return questionSpread(a, b) <= 0.1;
 	}
 
 	if (a.printsVersion !== b.printsVersion || a.prints.size === 0 || b.prints.size === 0) {
 		return false;
 	}
 
-	const crossOrSteam = a.isSteam || b.isSteam;
-	const template = isTemplateName(a.nameKey);
 	const maxSizeSpread = crossOrSteam && !template ? STEAM_SIZE_SPREAD : VK_SIZE_SPREAD;
 
 	if (sizeSpread(a, b) > maxSizeSpread) {
@@ -558,6 +580,19 @@ export function markCopies() {
 	// у запроса на изменение алиаса «p» нет, и «p.id IN (…)» в нём — ошибка
 	const target = targetSql('packages');
 	const publishedIds = readPublishedIds();
+	const verifiedLinks = readVerifiedAccountLinks(db);
+
+	const paInfoByPack = new Map();
+	for (const pa of db.prepare('SELECT package_id, canon_key, canon_account, canon_steam FROM pack_authors').all()) {
+		let info = paInfoByPack.get(pa.package_id);
+		if (!info) {
+			info = { canonKeys: new Set(), canonAccounts: new Set(), canonSteams: new Set() };
+			paInfoByPack.set(pa.package_id, info);
+		}
+		if (pa.canon_key) info.canonKeys.add(pa.canon_key);
+		if (pa.canon_account) info.canonAccounts.add(String(pa.canon_account));
+		if (pa.canon_steam) info.canonSteams.add(String(pa.canon_steam));
+	}
 
 	// Разбирается вся база разом, а не названные паки: копия — это отношение
 	// пака к другим, и по одному паку его не выяснить. `--packs=` здесь сужает
@@ -613,6 +648,9 @@ export function markCopies() {
 			vkAuthorUrl: row.vk_author_url ?? null,
 			vkDate: row.vk_date ?? null,
 			commentText: row.comment_text ?? null,
+			canonKeys: paInfoByPack.get(row.id)?.canonKeys ?? new Set(),
+			canonAccounts: paInfoByPack.get(row.id)?.canonAccounts ?? new Set(),
+			canonSteams: paInfoByPack.get(row.id)?.canonSteams ?? new Set(),
 		};
 
 		entries.push(entry);
@@ -661,8 +699,39 @@ export function markCopies() {
 
 		for (let i = 0; i < bucket.length; i++) {
 			for (let j = i + 1; j < bucket.length; j++) {
-				if (sameBucketContent(bucket[i], bucket[j])) {
+				if (sameBucketContent(bucket[i], bucket[j], verifiedLinks)) {
 					dsu.union(bucket[i].idx, bucket[j].idx);
+				}
+			}
+		}
+	}
+
+	// 2б. Кросс-источниковые пары (ВК ↔ Steam) с одинаковым нешаблонным названием
+	// у одного канонического автора или одного авторизованного пользователя
+	const byNameCross = new Map();
+	for (const entry of entries) {
+		if (!entry.nameKey || isTemplateName(entry.nameKey)) {
+			continue;
+		}
+		let list = byNameCross.get(entry.nameKey);
+		if (!list) {
+			list = [];
+			byNameCross.set(entry.nameKey, list);
+		}
+		list.push(entry);
+	}
+	for (const list of byNameCross.values()) {
+		if (list.length < 2) continue;
+		const hasVk = list.some(e => !e.isSteam);
+		const hasSteam = list.some(e => e.isSteam);
+		if (!hasVk || !hasSteam) continue;
+
+		for (let i = 0; i < list.length; i++) {
+			for (let j = i + 1; j < list.length; j++) {
+				if (list[i].isSteam === list[j].isSteam) continue;
+				if (dsu.find(list[i].idx) === dsu.find(list[j].idx)) continue;
+				if (sameBucketContent(list[i], list[j], verifiedLinks)) {
+					dsu.union(list[i].idx, list[j].idx);
 				}
 			}
 		}
@@ -836,6 +905,10 @@ export function markCopies() {
 	}
 
 	const steamSync = syncPackSteamLinks();
+
+	// Переносим отзывы, комментарии, оценки и отметки со склеенных копий и
+	// перезалитых паков авторизованных авторов на актуальный живой пак
+	restorePackEngagement(db);
 
 	say(
 		'copies',

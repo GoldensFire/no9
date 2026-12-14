@@ -222,6 +222,12 @@ const AND_WORD = /\s+(?:и|and)\s+/iy;
 const wordCount = text => text.split(/\s+/).filter(Boolean).length;
 
 /**
+ * Запятая перед противительным союзом или пояснением — это одна фраза,
+ * а не перечисление соавторов: «Не мемфис, а MephileSS!!!», «царь, просто царь».
+ */
+const CLAUSE_COMMA = /\s*,\s*(?:а|но|просто)\s+/iy;
+
+/**
  * Режет по разделителям верхнего уровня: то, что в скобках, остаётся целым.
  * «bbonbon8(1-й раунд), h0b0t(2,3 раунд)» — двое, а не четверо.
  */
@@ -244,6 +250,13 @@ function splitTopLevel(text) {
 		}
 
 		if (depth > 0) {
+			continue;
+		}
+
+		CLAUSE_COMMA.lastIndex = i;
+
+		if (CLAUSE_COMMA.test(text)) {
+			i = CLAUSE_COMMA.lastIndex - 1;
 			continue;
 		}
 

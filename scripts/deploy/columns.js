@@ -70,11 +70,16 @@ export const COLUMNS = [
 	// Переключатель админского режима для хозяина сайта: при 0 всё скрыто,
 	// как с обычного аккаунта (cf/src/library/preferences.js)
 	['user_settings', 'admin_mode', 'INTEGER NOT NULL DEFAULT 1'],
+	// Скрыть плавающую кнопку «Написать админу» в правом нижнем углу («режим стримера»)
+	['user_settings', 'hide_support_btn', 'INTEGER NOT NULL DEFAULT 0'],
 	// Что держалось на экране всю игру и метка игры: две записи одного пака —
 	// одна совместная трансляция или разные (src/twitch/marks.js). Заводит их
 	// и сам обход стримов (src/twitch/store.js), кто бы ни пришёл первым
 	['pack_streams', 'marks', 'TEXT'],
 	['pack_streams', 'game', 'TEXT'],
+	// Запись стрима и ник канала для уведомлений 'stream'/'youtube' (src/twitch/store.js, cf/src/library/notifications.js)
+	['notifications', 'vod_id', 'TEXT'],
+	['notifications', 'channel', 'TEXT'],
 	// Ведущий — встроенный бот «Леонардо да Винчи» большую часть игры пака:
 	// 1 = бот, 0 = живой ведущий, NULL = не проверялось или ведущий скрыт (src/twitch/showman.js)
 	['pack_streams', 'host_bot', 'INTEGER'],

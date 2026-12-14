@@ -92,6 +92,10 @@ export async function ensureSchema() {
 	for (const column of ['views', 'signs']) {
 		if (vodRow?.sql && !new RegExp(`\\b${column}\\b`).test(vodRow.sql)) await askRows(`ALTER TABLE twitch_vods ADD COLUMN ${column} INTEGER`);
 	}
+	const [notifRow] = await askRows("SELECT sql FROM sqlite_master WHERE type = 'table' AND name = 'notifications'");
+	for (const [column, type] of [['vod_id', 'TEXT'], ['channel', 'TEXT']]) {
+		if (notifRow?.sql && !new RegExp(`\\b${column}\\b`).test(notifRow.sql)) await askRows(`ALTER TABLE notifications ADD COLUMN ${column} ${type}`);
+	}
 }
 
 /** Все уже известные записи (включая старые вечные HIGHLIGHT): номер → строка. */
@@ -323,16 +327,28 @@ export async function notifyStreamOwners(video, keys) {
 		}
 		if (!ownerIds.size) continue;
 		const idList = [...ownerIds].join(', ');
+		const vodId = video?.id ? String(video.id) : null;
+		const channelLabel = String(video?.channelName || video?.channel || '').trim() || null;
 		try {
-			const rows = await askRows(`INSERT INTO notifications (user_id, kind, pack_key, comment_id, actor_id, created_at)
-				SELECT u.id, ${str(kind)}, ${str(key)}, NULL, NULL, ${num(now)}
+			const rows = await askRows(`INSERT INTO notifications (user_id, kind, pack_key, comment_id, actor_id, created_at, vod_id, channel)
+				SELECT u.id, ${str(kind)}, ${str(key)}, NULL, NULL, ${num(now)}, ${str(vodId)}, ${str(channelLabel)}
 				FROM users u
 				LEFT JOIN user_settings s ON s.user_id = u.id
 				WHERE u.id IN (${idList}) AND COALESCE(s.notify_streams, 1) = 1
 				RETURNING id`);
 			sent += rows.length;
 		} catch (e) {
-			console.log(`звонок о паке ${key} не лёг: ${e.message}`);
+			try {
+				const rows = await askRows(`INSERT INTO notifications (user_id, kind, pack_key, comment_id, actor_id, created_at)
+					SELECT u.id, ${str(kind)}, ${str(key)}, NULL, NULL, ${num(now)}
+					FROM users u
+					LEFT JOIN user_settings s ON s.user_id = u.id
+					WHERE u.id IN (${idList}) AND COALESCE(s.notify_streams, 1) = 1
+					RETURNING id`);
+				sent += rows.length;
+			} catch (e2) {
+				console.log(`звонок о паке ${key} не лёг: ${e2.message}`);
+			}
 		}
 	}
 	return sent;

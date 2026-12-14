@@ -453,7 +453,9 @@ CREATE TABLE IF NOT EXISTS notifications (
 	comment_id INTEGER,
 	actor_id INTEGER,
 	created_at INTEGER NOT NULL,
-	read_at INTEGER
+	read_at INTEGER,
+	vod_id TEXT,
+	channel TEXT
 );
 
 -- Указатель составной и ровно под тот вопрос, который задаётся на каждой
@@ -705,7 +707,8 @@ CREATE TABLE IF NOT EXISTS user_settings (
 	notify_comments INTEGER NOT NULL DEFAULT 1,
 	notify_streams INTEGER NOT NULL DEFAULT 1,
 	plagiarism_immunity INTEGER NOT NULL DEFAULT 1,
-	admin_mode INTEGER NOT NULL DEFAULT 1
+	admin_mode INTEGER NOT NULL DEFAULT 1,
+	hide_support_btn INTEGER NOT NULL DEFAULT 0
 );
 
 
@@ -1129,3 +1132,33 @@ CREATE TABLE IF NOT EXISTS pack_neighbors (
 	data TEXT NOT NULL,
 	updated_at INTEGER NOT NULL DEFAULT 0
 );
+
+-- ————— чат «Написать админу» (хранится строго 14 дней) —————
+--
+-- На боевом VPS эти таблицы живут в отдельной изолированной базе support.db
+-- (вне горячих бэкапов и state.tgz, с PRAGMA secure_delete = ON; см. scripts/vps/support-db.js).
+-- Здесь они продублированы для fallback-режима на единой базе (dev / Wrangler / D1).
+CREATE TABLE IF NOT EXISTS support_threads (
+	user_id INTEGER PRIMARY KEY,
+	created_at INTEGER NOT NULL,
+	last_msg_at INTEGER NOT NULL,
+	user_read_at INTEGER NOT NULL DEFAULT 0,
+	admin_read_at INTEGER NOT NULL DEFAULT 0,
+	blocked INTEGER NOT NULL DEFAULT 0,
+	blocked_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS ix_support_threads_last ON support_threads (last_msg_at DESC);
+
+CREATE TABLE IF NOT EXISTS support_messages (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	user_id INTEGER NOT NULL,
+	from_admin INTEGER NOT NULL,
+	admin_id INTEGER,
+	body TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	expires_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_support_msg_user ON support_messages (user_id, id DESC);
+CREATE INDEX IF NOT EXISTS ix_support_msg_expires ON support_messages (expires_at);

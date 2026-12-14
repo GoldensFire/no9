@@ -606,6 +606,96 @@ export async function mergeAuthors({ database = db, pull = true, dryRun = false 
 		accountNumber,
 	});
 
+	// Привязка непривязанных подписей на паках, выложенных с известного ВК-аккаунта:
+	// ловит случаи, когда автор выложил пак со своей страницы ВК, но подписал его
+	// с пунктуацией/подчёркиванием («Alisa_Romma», «Mr Sash»), гомоглифом («Мурзиk»)
+	// или в совместном паке («Frank, Fen, KorteZ», «Ideal(Ideality), neofetich»).
+	// Обновляется только конкретная строка (package_id, author_key) на этом паке.
+	{
+		const HOMOGLYPHS = {
+			a: 'а', e: 'е', o: 'о', p: 'р', c: 'с', x: 'х', k: 'к', m: 'м', t: 'т', h: 'н', y: 'у', b: 'в',
+		};
+		const cleanSig = text => {
+			let s = String(text ?? '').toLowerCase().replace(/ё/g, 'е');
+			if (/[а-я]/.test(s)) {
+				s = s.replace(/[aeopcxkmthyb]/g, ch => HOMOGLYPHS[ch] ?? ch);
+			}
+			return s.replace(/[^\p{L}\p{N}]+/gu, ' ').trim();
+		};
+		const hasWord = (haystack, needle) => {
+			if (!haystack || !needle || needle.length < 4) return false;
+			if (haystack === needle) return true;
+			return haystack.split(' ').includes(needle);
+		};
+
+		const currentByPack = new Map();
+		for (const row of database.prepare('SELECT package_id, author_key, canon_key, canon_account FROM pack_authors').all()) {
+			let list = currentByPack.get(row.package_id);
+			if (!list) {
+				list = [];
+				currentByPack.set(row.package_id, list);
+			}
+			list.push(row);
+		}
+
+		const bindPackRow = database.prepare(`
+			UPDATE pack_authors
+			SET canon_key = ?, canon_name = ?, canon_account = ?
+			WHERE package_id = ? AND author_key = ?
+		`);
+
+		const checkedPacks = new Set();
+		let boundByUploader = 0;
+
+		for (const row of packRows) {
+			if (!row.is_live || row.reupload || !row.account || multiUploaders.has(row.account)) {
+				continue;
+			}
+			if (checkedPacks.has(row.package_id)) {
+				continue;
+			}
+			checkedPacks.add(row.package_id);
+
+			const profile = uniqueProfileByVk.get(row.account);
+			const accNum = accountNumber(row.account);
+			if (!profile || !accNum) {
+				continue;
+			}
+
+			const rowsOfPack = currentByPack.get(row.package_id) ?? [];
+			if (rowsOfPack.some(r => r.canon_account === accNum || r.canon_key === profile.canonKey)) {
+				continue;
+			}
+
+			const aliases = [...new Set([profile.canonKey, profile.canonName, ...(profile.keys ?? [])]
+				.map(cleanSig)
+				.filter(Boolean))];
+
+			for (const candidate of rowsOfPack) {
+				if (candidate.canon_account) {
+					continue;
+				}
+				const candClean = cleanSig(candidate.author_key);
+				if (!candClean) {
+					continue;
+				}
+				const matched = aliases.some(alias => candClean === alias
+					|| hasWord(candClean, alias)
+					|| (alias.length >= 4 && nearDuplicate(candClean, alias)));
+
+				if (matched) {
+					bindPackRow.run(profile.canonKey, profile.canonName, accNum, row.package_id, candidate.author_key);
+					boundByUploader++;
+					break;
+				}
+			}
+		}
+
+		if (boundByUploader > 0) {
+			say('authors', `привязано подписей по аккаунту выложившего: ${boundByUploader}`);
+		}
+	}
+
 	// Чужие мёртвые/снятые паки у подписей из deadPoisonedVk отводим на свой
 	// служебный canon_key с canon_account = NULL: они не появляются в живой
 	// выдаче, не загрязняют myNameChoices (canon_account у живого канона остаётся

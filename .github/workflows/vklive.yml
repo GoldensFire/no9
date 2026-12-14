@@ -83,8 +83,6 @@ jobs:
         env:
           VPS_URL: ${{ secrets.VPS_URL }}
           VPS_INTERNAL_TOKEN: ${{ secrets.VPS_INTERNAL_TOKEN }}
-          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
-          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
           VODS: ${{ inputs.vods }}
           BACKFILL: ${{ inputs.backfill }}
           DAYS: ${{ inputs.days }}
@@ -103,8 +101,8 @@ jobs:
           if [ -n "$limit" ]; then args+=("--limit=$limit"); fi
           if [ "$RESCAN" = "true" ]; then args+=(--rescan); fi
           if [ "$DRY" = "true" ]; then args+=(--dry); fi
-          if [ -z "$VPS_INTERNAL_TOKEN" ] && [ -z "$CLOUDFLARE_API_TOKEN" ] && [ "$DRY" != "true" ]; then
-            echo "::warning::Нет VPS_INTERNAL_TOKEN/CLOUDFLARE_API_TOKEN — смотрю без БД"
+          if { [ -z "$VPS_URL" ] || [ -z "$VPS_INTERNAL_TOKEN" ]; } && [ "$DRY" != "true" ]; then
+            echo "::warning::Нет VPS_URL/VPS_INTERNAL_TOKEN — смотрю без БД"
             args+=(--dry)
           fi
           node --no-warnings scripts/vklive.js "${args[@]}"
