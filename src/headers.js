@@ -49,7 +49,7 @@ export const INLINE_SCRIPT_HASHES = [
 	'sha256-GvPVtexK9ESpBp5bGgnjD134Qc0EW9180GBO/ZIdz/k=',
 	'sha256-u9/CaosSZehlAJ99yrQpdqu/XReKMSeVJKBpCPZlQ8o=',
 	// Ходка за выдачей с первых строк главной и мерка места под баннер над ней
-	'sha256-PX0iQqZGXTJlu3keF1IX/jCTcoLm1KjRVTHMzGG5me8=',
+	'sha256-0pwBsQ/2WqE3Da8T/dkpfAHHEqam9zHWdAPL4Q8C6y0=',
 	// window.libraryEmbedded = true — профиль
 	'sha256-AdQeLZoJQp0rlkEc96UaJv9NKEypo5BHhvKXbMZrN18=',
 	// initTopbar() — на страницах без своего скрипта, из-под DOMContentLoaded:

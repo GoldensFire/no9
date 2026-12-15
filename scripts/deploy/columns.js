@@ -72,6 +72,9 @@ export const COLUMNS = [
 	['user_settings', 'admin_mode', 'INTEGER NOT NULL DEFAULT 1'],
 	// Скрыть плавающую кнопку «Написать админу» в правом нижнем углу («режим стримера»)
 	['user_settings', 'hide_support_btn', 'INTEGER NOT NULL DEFAULT 0'],
+	// Настройки библиотеки по умолчанию: скрывать сыгранные и показывать паки из Steam
+	['user_settings', 'default_hide_played', 'INTEGER NOT NULL DEFAULT 0'],
+	['user_settings', 'default_show_steam', 'INTEGER NOT NULL DEFAULT 0'],
 	// Что держалось на экране всю игру и метка игры: две записи одного пака —
 	// одна совместная трансляция или разные (src/twitch/marks.js). Заводит их
 	// и сам обход стримов (src/twitch/store.js), кто бы ни пришёл первым

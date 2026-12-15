@@ -708,7 +708,9 @@ CREATE TABLE IF NOT EXISTS user_settings (
 	notify_streams INTEGER NOT NULL DEFAULT 1,
 	plagiarism_immunity INTEGER NOT NULL DEFAULT 1,
 	admin_mode INTEGER NOT NULL DEFAULT 1,
-	hide_support_btn INTEGER NOT NULL DEFAULT 0
+	hide_support_btn INTEGER NOT NULL DEFAULT 0,
+	default_hide_played INTEGER NOT NULL DEFAULT 0,
+	default_show_steam INTEGER NOT NULL DEFAULT 0
 );
 
 
@@ -1157,7 +1159,8 @@ CREATE TABLE IF NOT EXISTS support_messages (
 	admin_id INTEGER,
 	body TEXT NOT NULL,
 	created_at INTEGER NOT NULL,
-	expires_at INTEGER NOT NULL
+	expires_at INTEGER NOT NULL,
+	edited_at INTEGER
 );
 
 CREATE INDEX IF NOT EXISTS ix_support_msg_user ON support_messages (user_id, id DESC);
