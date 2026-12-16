@@ -250,7 +250,17 @@ CREATE INDEX IF NOT EXISTS ix_steam_dupes_creator ON pack_steam_dupes (creator_i
 CREATE TABLE IF NOT EXISTS pack_neighbors (
 	package_id INTEGER PRIMARY KEY REFERENCES packages (id) ON DELETE CASCADE,
 	data TEXT NOT NULL,
+	data_v2 TEXT,
 	updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS pack_embeddings (
+	package_id INTEGER PRIMARY KEY REFERENCES packages (id) ON DELETE CASCADE,
+	model TEXT NOT NULL,
+	dim INTEGER NOT NULL,
+	vec BLOB NOT NULL,
+	text_hash TEXT NOT NULL,
+	updated_at INTEGER NOT NULL
 );
 
 CREATE TABLE IF NOT EXISTS pack_prints (

@@ -632,8 +632,10 @@ if (!onlyFresh) {
 say(`База собрана за ${minutes()} мин.`);
 
 if (vpsLocal) {
-	// Прямой режим на VPS: единая SQLite уже обновлена на месте — обновляем
-	// таблицу pack_neighbors, оптимизируем планировщик и сбрасываем кэш сайта.
+	// Прямой режим на VPS: единая SQLite уже обновлена на месте — досчитываем
+	// семантические эмбеддинги, обновляем pack_neighbors, оптимизируем планировщик
+	// и сбрасываем кэш сайта.
+	const embeddingsScript = path.join(root, 'scripts', 'build-embeddings.js');
 	const neighborsScript = path.join(root, 'scripts', 'build-neighbors.js');
 	if (fs.existsSync(neighborsScript)) {
 		if (onlyFresh) {
@@ -651,6 +653,15 @@ if (vpsLocal) {
 				// ignore
 			}
 			if (freshIds.length > 0) {
+				if (fs.existsSync(embeddingsScript)) {
+					say(`Считаю эмбеддинги для ${freshIds.length} свежих паков…`);
+					await run(process.execPath, [
+						'--no-warnings', 'scripts/build-embeddings.js',
+						`--db=${config.dbPath}`,
+						`--packs=${freshIds.join(',')}`,
+						'--minutes=3',
+					]);
+				}
 				say(`Обновляю pack_neighbors для ${freshIds.length} свежих паков…`);
 				await run(process.execPath, [
 					'--no-warnings', 'scripts/build-neighbors.js',
@@ -660,6 +671,15 @@ if (vpsLocal) {
 				]);
 			}
 		} else {
+			if (fs.existsSync(embeddingsScript)) {
+				say('Досчитываю семантические эмбеддинги (до 3000 паков за ночь)…');
+				await run(process.execPath, [
+					'--no-warnings', 'scripts/build-embeddings.js',
+					`--db=${config.dbPath}`,
+					'--limit=3000',
+					'--minutes=15',
+				]);
+			}
 			say('Пересчитываю таблицу pack_neighbors целиком…');
 			await run(process.execPath, [
 				'--no-warnings', 'scripts/build-neighbors.js',

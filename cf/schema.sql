@@ -1129,11 +1129,55 @@ CREATE INDEX IF NOT EXISTS ix_api_daily_stats_day ON api_daily_stats (day);
 
 -- Готовые списки похожих паков по всей тематике (см. scripts/build-neighbors.js
 -- и cf/src/library/neighbors.js). Хранятся в SQLite вместо 113 файлов статики.
+-- data — v1 (контроль A/B), data_v2 — v2 (новый алгоритм Фаз 1 и 3).
 CREATE TABLE IF NOT EXISTS pack_neighbors (
 	package_id INTEGER PRIMARY KEY REFERENCES packages (id) ON DELETE CASCADE,
 	data TEXT NOT NULL,
+	data_v2 TEXT,
 	updated_at INTEGER NOT NULL DEFAULT 0
 );
+
+-- Семантические эмбеддинги паков (gemini-embedding-2, 256-dim int8 ≈ 3,8 МБ на всю базу).
+-- Заполняется инкрементально (scripts/build-embeddings.js) и читается build-neighbors.js.
+CREATE TABLE IF NOT EXISTS pack_embeddings (
+	package_id INTEGER PRIMARY KEY REFERENCES packages (id) ON DELETE CASCADE,
+	model TEXT NOT NULL,
+	dim INTEGER NOT NULL,
+	vec BLOB NOT NULL,
+	text_hash TEXT NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+
+-- Внутренний контур обратной связи блока «Похожие паки» (cf/src/library/similar-feedback.js):
+-- клики, конверсии (скачивания/запуски/отметки) и быстрые возвраты (pogo) по парам и алгоритмам.
+CREATE TABLE IF NOT EXISTS similar_feedback (
+	day TEXT NOT NULL,
+	src_id INTEGER NOT NULL,
+	dst_id INTEGER NOT NULL,
+	part TEXT NOT NULL DEFAULT 'similar',
+	rare INTEGER NOT NULL DEFAULT 0,
+	algo TEXT NOT NULL DEFAULT 'v1',
+	clicks INTEGER NOT NULL DEFAULT 0,
+	converts INTEGER NOT NULL DEFAULT 0,
+	pogos INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (day, src_id, dst_id, part, rare, algo)
+);
+
+CREATE INDEX IF NOT EXISTS ix_similar_feedback_day ON similar_feedback (day);
+CREATE INDEX IF NOT EXISTS ix_similar_feedback_algo ON similar_feedback (algo, day);
+CREATE INDEX IF NOT EXISTS ix_similar_feedback_pair ON similar_feedback (src_id, dst_id);
+
+-- Видимые показы блока «Похожие паки» по дням, тематикам, раскладкам и алгоритмам (для Viewable CTR/CTD).
+CREATE TABLE IF NOT EXISTS similar_daily_views (
+	day TEXT NOT NULL,
+	topic TEXT NOT NULL DEFAULT '',
+	algo TEXT NOT NULL DEFAULT 'v1',
+	layout TEXT NOT NULL DEFAULT 'side',
+	views INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (day, topic, algo, layout)
+);
+
+CREATE INDEX IF NOT EXISTS ix_similar_daily_views_day ON similar_daily_views (day);
 
 -- ————— чат «Написать админу» (хранится строго 14 дней) —————
 --

@@ -28,6 +28,7 @@
     "deploy:vps": "node --no-warnings scripts/deploy-vps.js",
     "vps:dev": "node --no-warnings scripts/vps/server.js",
     "neighbors": "node --no-warnings scripts/build-neighbors.js",
+    "embeddings": "node --no-warnings scripts/build-embeddings.js",
     "recrawl": "node --no-warnings scripts/recrawl.js",
     "recrawl:dry": "node --no-warnings scripts/recrawl.js --dry",
     "twitch": "node --no-warnings scripts/twitch.js",
