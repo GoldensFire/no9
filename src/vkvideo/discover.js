@@ -220,12 +220,18 @@ export async function discover({
 		}
 	}
 
-	const channelBatchLimit = fullHistory ? (waveDepth === 1 ? 60 : 120) : 35;
-	const channelMaxPages = fullHistory ? (waveDepth === 1 ? 4 : 10) : 2;
+	const channelBatchLimit = fullHistory ? (waveDepth === 1 ? 60 : 200) : 35;
+	const channelMaxPages = fullHistory
+		? (waveDepth === 1 ? 4 : waveDepth === 2 ? 10 : waveDepth === 3 ? 15 : 20)
+		: 2;
 	const orderedChannels = [...channelPool.values()].sort((a, b) => {
 		const aNever = a.lastCheckedAt === 0 ? 1 : 0;
 		const bNever = b.lastCheckedAt === 0 ? 1 : 0;
 		if (aNever !== bNever) return bNever - aNever;
+		// На глубоких волнах (wave >= 2) идём строго по давности проверки, чтобы обойти ВСЕ каналы базы без голодания хвоста
+		if (fullHistory && waveDepth >= 2) {
+			return a.lastCheckedAt - b.lastCheckedAt;
+		}
 		if (a.fromTwitch !== b.fromTwitch) return a.fromTwitch ? -1 : 1;
 		const ya = channelScore(a.channelId, channelYield);
 		const yb = channelScore(b.channelId, channelYield);
@@ -276,10 +282,13 @@ export async function discover({
 		+ ` К просмотру ${todo.length}; пропущено: уже смотрели ${skipped.seen}, не дались ${skipped.failed},`
 		+ ` внешние ${skipped.external}, <15 мин ${skipped.short}, live ${skipped.live}, шум/НТВ ${skipped.noise}.`;
 
+	const maxWave = Math.max(4, Math.ceil(channelPool.size / 200) + 2);
 	return {
 		todo,
 		discoveredChannels: [...discoveredChannels.values()],
 		checkedChannelIds,
+		channelsTotal: channelPool.size,
+		maxWave,
 		stats,
 		skipped,
 		summaryLine,

@@ -49,6 +49,10 @@ on:
         description: 'Сколько минут отпущено. Пусто — 120.'
         required: false
         default: ''
+      wave:
+        description: 'Волна глубокого обхода (1, 2, 3…). Пусто — 1.'
+        required: false
+        default: ''
 
 concurrency:
   group: youtube
@@ -90,6 +94,7 @@ jobs:
           RESCAN: ${{ inputs.rescan }}
           DRY: ${{ inputs.dry }}
           MINUTES: ${{ inputs.minutes }}
+          WAVE: ${{ inputs.wave }}
         run: |
           minutes=$(printf '%s' "$MINUTES" | tr -cd '0-9')
           args=(--out="$RUNNER_TEMP/youtube.json" --minutes="${minutes:-120}")
@@ -101,6 +106,8 @@ jobs:
           if [ -n "$days" ]; then args+=("--days=$days"); fi
           limit=$(printf '%s' "$LIMIT" | tr -cd '0-9')
           if [ -n "$limit" ]; then args+=("--limit=$limit"); fi
+          wave=$(printf '%s' "$WAVE" | tr -cd '0-9')
+          if [ -n "$wave" ]; then args+=("--wave=$wave"); fi
           if [ "$RESCAN" = "true" ]; then args+=(--rescan); fi
           if [ "$DRY" = "true" ]; then args+=(--dry); fi
           if { [ -z "$VPS_URL" ] || [ -z "$VPS_INTERNAL_TOKEN" ]; } && [ "$DRY" != "true" ]; then

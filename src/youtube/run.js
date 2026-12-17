@@ -85,6 +85,7 @@ export function options(argv = process.argv.slice(2)) {
 		discoverOnly: !!a.discover,
 		aliveOnly: !!a.alive,
 		backfill: !!a.backfill,
+		wave: a.wave !== undefined ? Math.max(1, Math.trunc(Number(a.wave) || 1)) : 1,
 		loop,
 		pause: a.pause !== undefined ? Math.max(1, Number(a.pause)) : 20,
 		syncChannels: !!a['sync-channels'],
@@ -154,15 +155,15 @@ export async function run(o = options()) {
 	const SESSION_SKIP_TTL_MS = 6 * 3600_000;
 
 	try {
-		for (let wave = 1; !stopRequested; wave++) {
+		for (let wave = o.wave; !stopRequested; wave++) {
 			const started = Date.now();
 			let fatalStop = false;
 			let coolPause = false;
 			let results = [];
 			try {
-			if (loopMode) {
+			if (loopMode || wave > 1) {
 				console.log(`\n══════ YouTube волна #${wave} (${new Date(started).toLocaleTimeString('ru-RU')}) ══════`);
-				if (started - sessionSkippedResetAt >= SESSION_SKIP_TTL_MS && sessionSkipped.size > 0) {
+				if (loopMode && started - sessionSkippedResetAt >= SESSION_SKIP_TTL_MS && sessionSkipped.size > 0) {
 					sessionSkipped.clear();
 					sessionSkippedResetAt = started;
 				}
@@ -192,11 +193,11 @@ export async function run(o = options()) {
 				// в бесконечном режиме — дополнительно раз в сутки.
 				const lastBridge = await getKvTime('yt_bridge_at');
 				const bridgeDue = !o.videos && !o.noBridge && (
-					(wave === 1 && (o.syncChannels || channels.length === 0 || started - lastBridge >= WEEK_MS || (o.backfill && (o.engine === 'local' || o.engine === 'hybrid'))))
-					|| (wave > 1 && started - lastBridge >= 864e5)
+					(wave === o.wave && (o.syncChannels || channels.length === 0 || started - lastBridge >= WEEK_MS || (o.backfill && (o.engine === 'local' || o.engine === 'hybrid'))))
+					|| (wave > o.wave && started - lastBridge >= 864e5)
 				);
 				if (bridgeDue) {
-					bridge = await syncTwitchBridge(channels, { force: wave === 1 && o.syncChannels });
+					bridge = await syncTwitchBridge(channels, { force: wave === o.wave && o.syncChannels });
 					if (!bridge.error) {
 						await setKvTime('yt_bridge_at', started);
 						if (bridge.added > 0) channels = await knownYoutubeChannels();
@@ -260,6 +261,9 @@ export async function run(o = options()) {
 			let stoppedReason = null;
 			let waitedQuotaReset = false;
 			let geminiExhausted = false;
+			let quotaExhausted = false;
+			let quotaRetryAfterMs = null;
+			let keyBlocked = false;
 			let skippedAge = 0;
 			let consecutiveSystemic = 0;
 			let consecutiveExtractor = 0;
@@ -305,12 +309,15 @@ export async function run(o = options()) {
 								continue;
 							}
 							stoppedReason = err.message;
+							quotaExhausted = true;
+							quotaRetryAfterMs = Number.isFinite(err.retryAfterMs) ? err.retryAfterMs : null;
 							console.warn(`⚠️ ${stoppedReason}`);
 							coolPause = true;
 							break;
 						}
 						if (err instanceof KeyBlockedError) {
 							stoppedReason = err.message;
+							keyBlocked = true;
 							console.warn(`⚠️ ${stoppedReason}`);
 							fatalStop = true;
 							break;
@@ -447,6 +454,40 @@ export async function run(o = options()) {
 				engine: o.engine, skippedAge,
 			}));
 			if (o.out) fs.writeFileSync(o.out, JSON.stringify(results.map(details), null, '\t'));
+			if (useD1 && !o.videos) {
+				const processed = results.length;
+				const errors = results.filter(r => r.res?.status === 'error').length;
+				const nonErrorProcessed = processed - errors;
+				const foundPacks = results.reduce((sum, r) => sum + (r.res?.packs?.length || 0), 0);
+				const remaining = Math.max(0, items.length - processed);
+				const maxWave = discovery?.maxWave || 4;
+				const hasMore = !keyBlocked && (
+					quotaExhausted
+					|| remaining > 0
+					|| wave < maxWave
+					|| nonErrorProcessed > 0
+				);
+				await setKvJson('gh_run_result_youtube', {
+					runId: process.env.GITHUB_RUN_ID ? String(process.env.GITHUB_RUN_ID) : null,
+					finishedAt: Date.now(),
+					wave,
+					maxWave,
+					backfill: Boolean(o.backfill || loopMode),
+					todoTotal: items.length,
+					processed,
+					nonErrorProcessed,
+					remaining,
+					foundPacks,
+					errors,
+					channelsTotal: discovery?.channelsTotal || 0,
+					channelsChecked: discovery?.stats?.channelsChecked || 0,
+					hasMore,
+					quotaExhausted,
+					keyBlocked,
+					retryAfterMs: quotaRetryAfterMs,
+					stoppedReason,
+				}).catch(() => {});
+			}
 			} catch (waveErr) {
 				appendErrorLog(`сбой волны #${wave}: ${waveErr?.stack || waveErr?.message || waveErr}`);
 				if (!loopMode) throw waveErr;

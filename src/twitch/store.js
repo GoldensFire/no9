@@ -384,3 +384,9 @@ export async function markAlive(dead, views = []) {
 	}
 	await askRows(`UPDATE pack_streams SET checked_at = ${now} WHERE alive = 1 AND vod_id NOT LIKE '%:%'`);
 }
+
+/** Записать служебный JSON в twitch_kv (используется для отчёта GitHub-прогона). */
+export async function setKvJson(key, value) {
+	await askRows(`INSERT INTO twitch_kv (key, value, expires_at) VALUES (${str(key)}, ${str(JSON.stringify(value))}, NULL)
+		ON CONFLICT (key) DO UPDATE SET value = excluded.value`);
+}

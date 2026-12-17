@@ -112,7 +112,8 @@ export async function discover(o) {
 
 	let clips = { channels: [], videoIds: [] };
 	try {
-		clips = await categoryClips('LAST_WEEK');
+		const clipPeriod = (o.wave || 1) >= 2 ? 'LAST_MONTH' : 'LAST_WEEK';
+		clips = await categoryClips(clipPeriod);
 		stats.clips = clips.channels.length;
 	} catch (e) {
 		stats.errors.push(`клипы SIGame: ${e.message}`);

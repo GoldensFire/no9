@@ -95,6 +95,13 @@ export class BadSliceError extends Error {
 	}
 }
 
+export class VideoUnprocessableError extends Error {
+	constructor(message) {
+		super(message);
+		this.name = 'VideoUnprocessableError';
+	}
+}
+
 export class QuotaExhaustedError extends Error {
 	constructor(message, retryAfterMs = null) {
 		super(message);
@@ -303,8 +310,12 @@ export function createYoutubeGemini({ apiKey = config.youtubeGeminiKey || config
 					throw new KeyBlockedError(`неверный ключ Gemini (401): ${err.message}`);
 				}
 
-				// 400 — оффсет за концом видео или неподдерживаемый поток
+				// 400 — либо само видео ещё не перекодировано / не имеет поддерживаемого формата
+				// (нет смысла долбить остальные батчи того же ролика), либо битый отдельный срез
 				if (status === 400) {
+					if (/cannot be processed|no supported video format|unable to process|video is unavailable/i.test(err.message || '')) {
+						throw new VideoUnprocessableError(err.message);
+					}
 					throw new BadSliceError(err.message);
 				}
 

@@ -219,6 +219,8 @@ export async function bridgeTwitchChannels(twitchLogins, knownChannelIds, knownL
  * @param {boolean} [opts.rescan] пересматривать уже просмотренные
  * @param {boolean} [opts.preferInnertubeSearch] искать через InnerTube (на домашнем ПК бережёт 100/сут квоту search.list для облака)
  */
+export const YOUTUBE_MAX_WAVE = 4;
+
 export async function discover({
 	days = 7,
 	backfill = false,
@@ -369,8 +371,10 @@ export async function discover({
 				//   - неразведанный канал (включая Twitch-мост) → 150..1000.
 				const y = yieldOf(ch.channel_id);
 				const depth = (!backfill && !deep) ? 30
-					: y.withPacks > 0 ? Math.min(5000, 500 * waveDepth)
-					: (y.scanned >= 5 ? Math.min(120, 30 * waveDepth) : Math.min(1000, 150 * waveDepth));
+					: y.withPacks > 0 ? (waveDepth === 1 ? 500 : waveDepth === 2 ? 1200 : waveDepth === 3 ? 2500 : 5000)
+					: (y.scanned >= 5
+						? (waveDepth === 1 ? 30 : waveDepth === 2 ? 60 : waveDepth === 3 ? 90 : 120)
+						: (waveDepth === 1 ? 150 : waveDepth === 2 ? 350 : waveDepth === 3 ? 650 : 1000));
 				const res = await channelUploads(ch.channel_id, {
 					maxResults: depth,
 					channelTitle: ch.title || '',
@@ -570,5 +574,13 @@ export async function discover({
 
 	scored.sort((a, b) => b.tier - a.tier || b.rate - a.rate || b.pub - a.pub);
 
-	return { todo: scored.map(s => s.item), stats, skipped, checkedChannelIds, prunedExtraIds };
+	return {
+		todo: scored.map(s => s.item),
+		stats,
+		skipped,
+		checkedChannelIds,
+		prunedExtraIds,
+		channelsTotal: sortedChannels.length,
+		maxWave: YOUTUBE_MAX_WAVE,
+	};
 }

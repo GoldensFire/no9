@@ -16,6 +16,7 @@ export const VKVIDEO_MIN_LENGTH_S = 900;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 export const VKVIDEO_HEADERS = {
 	'User-Agent': UA,
+	'Accept-Language': 'ru-RU,ru;q=0.9',
 	Origin: 'https://vkvideo.ru',
 	Referer: 'https://vkvideo.ru/',
 };
@@ -86,6 +87,7 @@ export async function vkMethod(method, params = {}, { tries = 3 } = {}) {
 			const token = await getAnonymToken({ forceRefresh: refreshed });
 			const body = new URLSearchParams({
 				...Object.fromEntries(Object.entries(params).filter(([, v]) => v !== undefined && v !== null).map(([k, v]) => [k, String(v)])),
+				lang: 'ru',
 				v: VK_API_V,
 				access_token: token,
 			});
@@ -194,11 +196,16 @@ export function normalizeVkVideo(v, owners = new Map()) {
 	if (!Number.isFinite(ownerId) || !Number.isFinite(videoId)) return null;
 	const rawId = `${ownerId}_${videoId}`;
 	const platform = detectExternalPlatform(v);
+	const liveStatus = String(v.live_status || '').toLowerCase();
+	// Для завершённых записей трансляций VK возвращает type='video', live=1 и live_status='postlive'
+	// (или 'finished'/'completed') с нормальной duration и files.hls — это уже полноценный VOD, а не прямой эфир.
+	const isCompletedLive = liveStatus === 'postlive' || liveStatus === 'finished' || liveStatus === 'completed';
+	const hasVodHls = Boolean(v.files?.hls || v.files?.hls_ondemand || v.files?.hls_fmp4);
 	const isLive = Boolean(
-		v.live
-		|| v.upcoming
+		v.upcoming
 		|| v.type === 'live'
-		|| (v.live_status && v.live_status !== 'finished' && v.live_status !== 'completed'),
+		|| (liveStatus && !isCompletedLive)
+		|| (v.live && !isCompletedLive && (!v.duration || (v.files?.hls_live && !hasVodHls))),
 	);
 	const dateSec = Number(v.date || v.adding_date || 0);
 	const publishedAt = dateSec > 1e12 ? dateSec : (dateSec > 0 ? dateSec * 1000 : 0);
@@ -307,22 +314,43 @@ export async function searchVideos(query, { sort = 0, maxPages = 3, longer = VKV
 		sort,
 		extended: 1,
 	});
-	const consume = resp => {
+	let effectiveSince = since;
+	const consume = (resp, pageIdx) => {
 		const owners = buildOwnersMap(resp);
 		const list = resp?.catalog_videos || [];
-		let allOlder = since > 0 && list.length > 0;
+		const normalized = [];
 		for (const item of list) {
 			const v = normalizeVkVideo(item?.video || item, owners);
 			if (!v || seen.has(v.vodId)) continue;
 			seen.add(v.vodId);
-			if (since > 0 && v.publishedAt > 0 && v.publishedAt < since) continue;
+			normalized.push(v);
+		}
+		// С зарубежных/облачных IP VK иногда игнорирует sort=0 и отдаёт выдачу по релевантности
+		// (видео 2022–2026 вперемешку): если даты на 1-й странице идут не по убыванию, не режем
+		// их по since и не рвём пагинацию по allOlder, иначе ежедневный поиск находит 1–2 видео вместо сотен.
+		if (pageIdx === 0 && sort === 0 && effectiveSince > 0 && normalized.length >= 4) {
+			let jumpsForward = 0;
+			let prevTs = Infinity;
+			for (const v of normalized) {
+				if (!v.publishedAt) continue;
+				if (prevTs !== Infinity && v.publishedAt > prevTs + 7 * 864e5) jumpsForward++;
+				prevTs = v.publishedAt;
+			}
+			const newest = Math.max(...normalized.map(v => v.publishedAt || 0));
+			if (jumpsForward >= 2 || (newest > 0 && newest < effectiveSince)) {
+				effectiveSince = 0;
+			}
+		}
+		let allOlder = effectiveSince > 0 && normalized.length > 0;
+		for (const v of normalized) {
+			if (effectiveSince > 0 && v.publishedAt > 0 && v.publishedAt < effectiveSince) continue;
 			allOlder = false;
 			out.push(v);
 		}
 		return { count: list.length, allOlder };
 	};
 
-	const firstStats = consume(first);
+	const firstStats = consume(first, 0);
 	const section = first?.catalog?.sections?.[0];
 	const sectionId = section?.id || '';
 	let nextFrom = section?.next_from || '';
@@ -337,7 +365,7 @@ export async function searchVideos(query, { sort = 0, maxPages = 3, longer = VKV
 				start_from: nextFrom,
 				extended: 1,
 			});
-			const st = consume(nextResp);
+			const st = consume(nextResp, page);
 			const cursor = nextResp?.section?.next_from || '';
 			if (!st.count || !cursor || cursor === nextFrom || st.allOlder) break;
 			nextFrom = cursor;

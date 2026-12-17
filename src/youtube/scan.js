@@ -5,7 +5,7 @@ import { frameWords, themeWordsOf } from '../twitch/marks.js';
 import { analyzeFrame } from '../twitch/match.js';
 import { judgeHostBotGemini } from '../twitch/showman.js';
 import { collectHits, collectNames, judge } from '../twitch/verdict.js';
-import { BadSliceError, VideoAccessError } from './gemini.js';
+import { BadSliceError, VideoAccessError, VideoUnprocessableError } from './gemini.js';
 import { planDrillDown, planKey, planSlices } from './plan.js';
 
 /** Разобрать таймкод вида «MM:SS» или «HH:MM:SS» в секунды (или null). */
@@ -218,6 +218,20 @@ export async function scanYoutubeVideo(video, ctx) {
 					inside: [],
 				};
 			}
+			if (err instanceof VideoUnprocessableError) {
+				return {
+					status: 'error',
+					calls,
+					tokensIn,
+					signs,
+					planKey: planKey(usedModel),
+					error: err.message,
+					packs: [],
+					near: [],
+					names: [],
+					inside: [],
+				};
+			}
 			if (err instanceof BadSliceError) {
 				failed++;
 				lastError = err.message;
@@ -271,7 +285,7 @@ export async function scanYoutubeVideo(video, ctx) {
 					if (err.name === 'QuotaExhaustedError' || err.name === 'KeyBlockedError') {
 						throw err;
 					}
-					if (err instanceof VideoAccessError) break;
+					if (err instanceof VideoAccessError || err instanceof VideoUnprocessableError) break;
 					// Сбой добора не обнуляет уже пройденную основную сетку
 					lastError = err.message;
 				}

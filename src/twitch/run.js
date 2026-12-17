@@ -12,7 +12,7 @@ import { ocrPool, ocrWorkers } from './ocr.js';
 import { windowsOf } from './plan.js';
 import { details, markdown, windowsText, writeSummary } from './report.js';
 import { scanVod } from './scan.js';
-import { aliveVods, ensureSchema, knownChannels, knownTitles, knownVods, linkGames, markAlive, notifyStreamOwners, savePackStreams, saveVods, seenChannels, seenWindows } from './store.js';
+import { aliveVods, ensureSchema, knownChannels, knownTitles, knownVods, linkGames, markAlive, notifyStreamOwners, savePackStreams, saveVods, seenChannels, seenWindows, setKvJson } from './store.js';
 import { checkVideos, videosById } from './twitch.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -50,6 +50,8 @@ export function options(argv = process.argv.slice(2)) {
 		aliveOnly: !!a.alive,
 		sullyDays: a.days ? Number(a.days) : a.all ? 90 : 7,
 		forceSully: !!a.all || !!a.days,
+		deep: !!a.deep,
+		wave: a.wave !== undefined ? Math.max(1, Math.trunc(Number(a.wave) || 1)) : 1,
 		rescan: !!a.rescan,
 		loop,
 		pause: a.pause !== undefined ? Math.max(1, Number(a.pause)) : 15,
@@ -107,17 +109,17 @@ export async function run(o = options()) {
 	}
 
 	try {
-		for (let wave = 1; !stopRequested; wave++) {
+		for (let wave = o.wave; !stopRequested; wave++) {
 			const started = Date.now();
 			const since = started - HORIZON_DAYS * 864e5;
-			if (loopMode) {
+			if (loopMode || wave > 1) {
 				console.log(`\n══════ Twitch волна #${wave} (${new Date(started).toLocaleTimeString('ru-RU')}) ══════`);
 			}
 
 			let known = new Map(), channels = [], titles = [], live = { channels: [], latestAt: 0 }, liveWindows = new Map();
 			let alive = null;
 			if (useD1) {
-				if (wave === 1 || started - lastAliveAt >= 864e5) {
+				if (wave === o.wave || started - lastAliveAt >= 864e5) {
 					alive = await checkAlive();
 					lastAliveAt = started;
 				}
@@ -148,7 +150,8 @@ export async function run(o = options()) {
 					seenLatestAt: live.latestAt,
 					seenWindows: liveWindows,
 					rescan: o.rescan,
-					noProbeCap: loopMode,
+					noProbeCap: loopMode || o.deep,
+					wave,
 				});
 				items = discovery.todo;
 			}
@@ -195,6 +198,33 @@ export async function run(o = options()) {
 			// 3. Итог волны
 			writeSummary(markdown({ alive, discovery, results, index, took: Date.now() - started }));
 			if (o.out) fs.writeFileSync(o.out, JSON.stringify(results.map(details), null, '\t'));
+			if (useD1 && !o.vods && !o.replay) {
+				const processed = results.length;
+				const errors = results.filter(r => r.res?.status === 'error').length;
+				const nonErrorProcessed = processed - errors;
+				const foundPacks = results.reduce((sum, r) => sum + (r.res?.packs?.length || 0), 0);
+				const remaining = Math.max(0, items.length - processed);
+				const probeCapLeft = Number(discovery?.skipped?.probeCap || 0);
+				const maxWave = (o.deep || o.forceSully || loopMode) ? 2 : 1;
+				const hasMore = remaining > 0 || probeCapLeft > 0 || wave < maxWave || nonErrorProcessed > 0;
+				await setKvJson('gh_run_result_twitch', {
+					runId: process.env.GITHUB_RUN_ID ? String(process.env.GITHUB_RUN_ID) : null,
+					finishedAt: Date.now(),
+					wave,
+					maxWave,
+					backfill: Boolean(o.deep || o.forceSully || loopMode),
+					todoTotal: items.length,
+					processed,
+					nonErrorProcessed,
+					remaining: remaining + probeCapLeft,
+					foundPacks,
+					errors,
+					channelsTotal: discovery?.stats?.channels || 0,
+					channelsChecked: discovery?.stats?.channels || 0,
+					hasMore,
+					stoppedReason: timeUp ? `вышло время (${o.minutes} мин) — осталось ${remaining} записей` : null,
+				}).catch(() => {});
+			}
 
 			if (!loopMode || stopRequested || timeUp) break;
 

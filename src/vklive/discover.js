@@ -87,6 +87,7 @@ export async function discover({
 	deep = false,
 } = {}) {
 	const now = Date.now();
+	const waveDepth = Math.max(1, Number(wave) || 1);
 	const fullHistory = backfill || deep || days <= 0;
 	const since = fullHistory ? 0 : now - days * 864e5;
 	const channelCutoff = fullHistory ? 0 : now - Math.max(days, 21) * 864e5;
@@ -146,7 +147,7 @@ export async function discover({
 
 	// 1. Все VOD категории SIGame
 	try {
-		const maxPages = fullHistory ? 40 : 4;
+		const maxPages = fullHistory ? (waveDepth === 1 ? 40 : waveDepth === 2 ? 60 : 100) : 4;
 		const recs = await categoryRecords({ maxPages, since });
 		stats.categoryRecords = recs.length;
 		for (const v of recs) {
@@ -209,12 +210,16 @@ export async function discover({
 	}
 
 	// Сортируем каналы: давно не проверявшиеся и дающие паки — первыми
-	const channelBatchLimit = fullHistory ? (wave === 1 ? 120 : 250) : 60;
-	const channelMaxPages = fullHistory ? (wave === 1 ? 3 : 8) : 1;
+	const channelBatchLimit = fullHistory ? (waveDepth === 1 ? 120 : 250) : 60;
+	const channelMaxPages = fullHistory ? (waveDepth === 1 ? 3 : waveDepth === 2 ? 8 : 15) : 1;
 	const orderedChannels = [...channelPool.values()].sort((a, b) => {
 		const aNever = a.lastCheckedAt === 0 ? 1 : 0;
 		const bNever = b.lastCheckedAt === 0 ? 1 : 0;
 		if (aNever !== bNever) return bNever - aNever;
+		// На глубоких волнах идём по давности проверки, чтобы гарантированно пройти все каналы
+		if (fullHistory && waveDepth >= 2) {
+			return a.lastCheckedAt - b.lastCheckedAt;
+		}
 		const ya = channelScore(a.channelId, channelYield);
 		const yb = channelScore(b.channelId, channelYield);
 		if (Math.abs(ya - yb) > 0.15) return yb - ya;
@@ -267,10 +272,13 @@ export async function discover({
 		+ ` К просмотру ${todo.length}; пропущено: уже смотрели ${skipped.seen}, не дались ${skipped.failed},`
 		+ ` <15 мин ${skipped.short}, закрытые ${skipped.restricted}, в обработке ${skipped.processing}, не SIGame ${skipped.notSigame}.`;
 
+	const maxWave = Math.max(3, Math.ceil(channelPool.size / 250) + 2);
 	return {
 		todo,
 		discoveredChannels: [...discoveredChannels.values()],
 		checkedChannelIds,
+		channelsTotal: channelPool.size,
+		maxWave,
 		stats,
 		skipped,
 		summaryLine,
