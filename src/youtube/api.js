@@ -610,6 +610,290 @@ export async function channelUploads(channelId, { maxResults = 25, channelTitle 
 	return { ids: fb.ids, items: fb.items, calls: calls + fb.calls };
 }
 
+async function searchPlaylistsInnertube(query, { maxPages = 1, playlists = [], seen = new Set() } = {}) {
+	// EgIQAw== — стандартный фильтр InnerTube search для type=playlist
+	let continuation = null;
+	let calls = 0;
+
+	for (let page = 0; page < maxPages; page++) {
+		const payload = continuation ? { continuation } : { query, params: 'EgIQAw%3D%3D' };
+		const data = await innertubePost('search', payload);
+		calls++;
+
+		const sections = continuation
+			? (data?.onResponseReceivedCommands?.[0]?.appendContinuationItemsAction?.continuationItems || [])
+			: (data?.contents?.twoColumnSearchResultsRenderer?.primaryContents?.sectionListRenderer?.contents || []);
+
+		let nextToken = null;
+		for (const sec of sections) {
+			if (sec.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token) {
+				nextToken = sec.continuationItemRenderer.continuationEndpoint.continuationCommand.token;
+			}
+			for (const entry of sec.itemSectionRenderer?.contents || []) {
+				const pr = entry.playlistRenderer;
+				if (pr?.playlistId && !seen.has(pr.playlistId)) {
+					seen.add(pr.playlistId);
+					const title = pr.title?.simpleText || (pr.title?.runs || []).map(r => r.text).join('') || '';
+					const ownerRun = pr.shortBylineText?.runs?.[0] || pr.longBylineText?.runs?.[0] || null;
+					playlists.push({
+						id: String(pr.playlistId),
+						title,
+						channelId: String(ownerRun?.navigationEndpoint?.browseEndpoint?.browseId || ''),
+						channelTitle: ownerRun?.text || '',
+					});
+					continue;
+				}
+				const lm = entry.lockupViewModel;
+				if (lm?.contentType === 'LOCKUP_CONTENT_TYPE_PLAYLIST' && lm.contentId && !seen.has(lm.contentId)) {
+					seen.add(lm.contentId);
+					const meta = lm.metadata?.lockupMetadataViewModel;
+					const title = meta?.title?.content || '';
+					const rows = meta?.metadata?.contentMetadataViewModel?.metadataRows || [];
+					const firstPart = rows[0]?.metadataParts?.[0]?.text || null;
+					const channelTitle = firstPart?.content || '';
+					const browseCmd = firstPart?.commandRuns?.[0]?.onTap?.innertubeCommand?.browseEndpoint;
+					playlists.push({
+						id: String(lm.contentId),
+						title,
+						channelId: String(browseCmd?.browseId || ''),
+						channelTitle,
+					});
+				}
+			}
+		}
+
+		continuation = nextToken;
+		if (!continuation) break;
+	}
+	return { playlists, calls };
+}
+
+/**
+ * Поиск плейлистов YouTube по запросу (type=playlist).
+ * Поддерживает Data API v3 и бесплатный InnerTube (по умолчанию useInnertube бережёт квоту search.list).
+ *
+ * @param {string} query
+ * @param {{ maxPages?: number, useInnertube?: boolean }} [opts]
+ * @returns {Promise<{ playlists: Array<{ id: string, title: string, channelId: string, channelTitle: string }>, calls: number, mode: 'data-v3'|'innertube' }>}
+ */
+export async function searchPlaylists(query, { maxPages = 1, useInnertube = true } = {}) {
+	if (!useInnertube && config.youtubeApiKey && !dataSearchQuotaHit && !dataQuotaHit) {
+		const playlists = [];
+		const seen = new Set();
+		let pageToken = null;
+		let calls = 0;
+		try {
+			for (let page = 0; page < maxPages; page++) {
+				const params = {
+					part: 'snippet',
+					type: 'playlist',
+					relevanceLanguage: 'ru',
+					maxResults: '50',
+					q: query,
+				};
+				if (pageToken) params.pageToken = pageToken;
+				const data = await dataGet('search', params);
+				calls++;
+				for (const item of data.items || []) {
+					const id = item?.id?.playlistId;
+					if (!id || seen.has(id)) continue;
+					seen.add(id);
+					const sn = item.snippet || {};
+					playlists.push({
+						id: String(id),
+						title: decodeHtml(sn.title || ''),
+						channelId: String(sn.channelId || ''),
+						channelTitle: decodeHtml(sn.channelTitle || ''),
+					});
+				}
+				pageToken = data.nextPageToken || null;
+				if (!pageToken) break;
+			}
+			return { playlists, calls, mode: 'data-v3' };
+		} catch (e) {
+			if (!e.quotaExceeded && e.status !== 429) throw e;
+			dataSearchQuotaHit = true;
+			if (e.quotaExceeded) markDataQuotaHit('search.list(playlist)');
+			const fb = await searchPlaylistsInnertube(query, { maxPages, playlists, seen });
+			return { playlists: fb.playlists, calls: calls + fb.calls, mode: 'innertube' };
+		}
+	}
+
+	const res = await searchPlaylistsInnertube(query, { maxPages });
+	return { ...res, mode: 'innertube' };
+}
+
+async function playlistVideosInnertube(playlistId, { maxResults = 100, seen = new Set(), ids = [], items = [] } = {}) {
+	let calls = 0;
+	let continuation = null;
+	const maxPages = Math.max(1, Math.ceil(maxResults / 15));
+
+	const tokenOf = obj => obj?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token
+		|| obj?.continuationItemViewModel?.continuationCommand?.innertubeCommand?.continuationCommand?.token
+		|| null;
+
+	const pushLockup = lm => {
+		if (!lm?.contentId || !/^[\w-]{11}$/.test(lm.contentId) || seen.has(lm.contentId) || ids.length >= maxResults) return;
+		const badges = (lm.contentImage?.thumbnailViewModel?.overlays || [])
+			.flatMap(o => o.thumbnailBottomOverlayViewModel?.badges || [])
+			.map(b => b.thumbnailBadgeViewModel)
+			.filter(Boolean);
+		const badgeText = badges.map(b => b.text).find(Boolean) || '';
+		const isLive = badges.some(b => /LIVE/i.test(b.badgeStyle || '') || /эфир/i.test(b.text || ''));
+		const dur = parseClockDuration(badgeText);
+		if (dur > 0 && dur < 900) return;
+		const meta = lm.metadata?.lockupMetadataViewModel;
+		const title = meta?.title?.content || '';
+		const rows = meta?.metadata?.contentMetadataViewModel?.metadataRows || [];
+		const firstPart = rows[0]?.metadataParts?.[0]?.text || null;
+		const channelTitle = firstPart?.content || '';
+		const browseCmd = firstPart?.commandRuns?.[0]?.onTap?.innertubeCommand?.browseEndpoint
+			|| meta?.image?.decoratedAvatarViewModel?.rendererContext?.commandContext?.onTap?.innertubeCommand?.browseEndpoint;
+		seen.add(lm.contentId);
+		ids.push(String(lm.contentId));
+		items.push({
+			id: String(lm.contentId),
+			channelId: String(browseCmd?.browseId || ''),
+			channelTitle,
+			title,
+			publishedAt: 0,
+			length: dur,
+			isLive,
+		});
+	};
+
+	const pushPvr = pvr => {
+		if (!pvr?.videoId || seen.has(pvr.videoId) || ids.length >= maxResults) return;
+		const dur = Number(pvr.lengthSeconds || 0) || parseClockDuration(pvr.lengthText?.simpleText);
+		if (dur > 0 && dur < 900) return;
+		const title = (pvr.title?.runs || []).map(r => r.text).join('') || pvr.title?.simpleText || '';
+		const ownerRun = pvr.shortBylineText?.runs?.[0] || null;
+		seen.add(pvr.videoId);
+		ids.push(String(pvr.videoId));
+		items.push({
+			id: String(pvr.videoId),
+			channelId: String(ownerRun?.navigationEndpoint?.browseEndpoint?.browseId || ''),
+			channelTitle: ownerRun?.text || '',
+			title,
+			publishedAt: 0,
+			length: dur,
+			isLive: false,
+		});
+	};
+
+	for (let page = 0; page < maxPages && ids.length < maxResults; page++) {
+		const payload = continuation ? { continuation } : { browseId: `VL${playlistId}` };
+		const data = await innertubePost('browse', payload);
+		calls++;
+
+		const entries = [];
+		let nextToken = null;
+		if (continuation) {
+			const actions = data?.onResponseReceivedActions || data?.onResponseReceivedEndpoints || [];
+			for (const act of actions) {
+				const contItems = act?.appendContinuationItemsAction?.continuationItems || [];
+				for (const ci of contItems) {
+					nextToken = tokenOf(ci) || nextToken;
+					if (ci?.itemSectionRenderer?.contents) entries.push(...ci.itemSectionRenderer.contents);
+					else entries.push(ci);
+				}
+			}
+		} else {
+			const tabs = data?.contents?.twoColumnBrowseResultsRenderer?.tabs || [];
+			const tab = tabs.find(t => t.tabRenderer?.selected) || tabs[0];
+			const sections = tab?.tabRenderer?.content?.sectionListRenderer?.contents || [];
+			for (const sec of sections) {
+				nextToken = tokenOf(sec) || nextToken;
+				for (const it of sec?.itemSectionRenderer?.contents || []) {
+					nextToken = tokenOf(it) || nextToken;
+					if (it?.playlistVideoListRenderer?.contents) {
+						entries.push(...it.playlistVideoListRenderer.contents);
+					} else {
+						entries.push(it);
+					}
+				}
+			}
+		}
+
+		for (const entry of entries) {
+			nextToken = tokenOf(entry) || nextToken;
+			if (entry?.playlistVideoRenderer) pushPvr(entry.playlistVideoRenderer);
+			else if (entry?.lockupViewModel) pushLockup(entry.lockupViewModel);
+		}
+
+		continuation = nextToken;
+		if (!continuation) break;
+	}
+	return { ids, items, calls };
+}
+
+/**
+ * Видео из плейлиста YouTube (через Data API v3 playlistItems или InnerTube browse VL<id>).
+ *
+ * @param {string} playlistId PL... / UU... / OLAK...
+ * @param {{ maxResults?: number, useInnertube?: boolean }} [opts]
+ * @returns {Promise<{ ids: string[], items: Array<object>, calls: number }>}
+ */
+export async function playlistVideos(playlistId, { maxResults = 100, useInnertube = true } = {}) {
+	const pid = String(playlistId || '').trim();
+	if (!pid) return { ids: [], items: [], calls: 0 };
+
+	const ids = [];
+	const items = [];
+	const seen = new Set();
+	let calls = 0;
+
+	if (!useInnertube && config.youtubeApiKey && !dataQuotaHit) {
+		let pageToken = null;
+		const maxPages = Math.max(1, Math.ceil(maxResults / 50));
+		let hitQuota = false;
+		for (let page = 0; page < maxPages && ids.length < maxResults; page++) {
+			try {
+				const params = {
+					part: 'snippet,contentDetails',
+					playlistId: pid,
+					maxResults: String(Math.min(50, maxResults - ids.length)),
+				};
+				if (pageToken) params.pageToken = pageToken;
+				const data = await dataGet('playlistItems', params);
+				calls++;
+				for (const it of data.items || []) {
+					const id = it?.contentDetails?.videoId || it?.snippet?.resourceId?.videoId;
+					if (!id || seen.has(id)) continue;
+					const sn = it.snippet || {};
+					if (sn.title === 'Deleted video' || sn.title === 'Private video') continue;
+					seen.add(id);
+					ids.push(String(id));
+					items.push({
+						id: String(id),
+						channelId: String(sn.videoOwnerChannelId || sn.channelId || ''),
+						channelTitle: sn.videoOwnerChannelTitle || sn.channelTitle || '',
+						title: sn.title || '',
+						publishedAt: Date.parse(it.contentDetails?.videoPublishedAt || sn.publishedAt) || 0,
+						length: 0,
+						isLive: false,
+					});
+				}
+				pageToken = data.nextPageToken || null;
+				if (!pageToken) break;
+			} catch (e) {
+				if (e.status === 404 || e.status === 403 && !e.quotaExceeded) return { ids, items, calls: calls + 1 };
+				if (e.quotaExceeded || e.status === 429) {
+					markDataQuotaHit('playlistItems.list');
+					hitQuota = true;
+					break;
+				}
+				if (ids.length) break;
+				throw e;
+			}
+		}
+		if (!hitQuota) return { ids, items, calls };
+	}
+
+	const fb = await playlistVideosInnertube(pid, { maxResults, seen, ids, items });
+	return { ids: fb.ids, items: fb.items, calls: calls + fb.calls };
+}
+
 /**
  * Преобразовать ссылки/хэндлы каналов в { channelId, title, handle }.
  *

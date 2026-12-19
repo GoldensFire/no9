@@ -52,7 +52,7 @@ export async function ensureExtSchema() {
 
 /** Все уже известные записи площадки: vod_id → строка. */
 export async function knownExtVideos(platform) {
-	const rows = await askRows(`SELECT vod_id, channel_id, status, plan_key, tries, embed_url
+	const rows = await askRows(`SELECT vod_id, channel_id, channel_title, title, published_at, length_s, status, plan_key, tries, signs, embed_url
 		FROM ext_videos WHERE platform = ${str(platform)}`);
 	return new Map(rows.map(r => [String(r.vod_id), r]));
 }
@@ -226,10 +226,11 @@ export async function saveExtVideos(platform, rows) {
 
 /** Добавить или обновить каналы в ext_channels. */
 export async function upsertExtChannels(platform, channels) {
-	if (!channels.length) return;
+	const valid = channels.filter(c => c?.channelId && String(c.channelId).trim());
+	if (!valid.length) return;
 	const now = Date.now();
-	for (let i = 0; i < channels.length; i += 40) {
-		const values = channels.slice(i, i + 40).map(c => `(${[
+	for (let i = 0; i < valid.length; i += 40) {
+		const values = valid.slice(i, i + 40).map(c => `(${[
 			str(platform),
 			str(c.channelId),
 			str((c.title || '').slice(0, 200)),

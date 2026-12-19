@@ -97,7 +97,8 @@ jobs:
           WAVE: ${{ inputs.wave }}
         run: |
           minutes=$(printf '%s' "$MINUTES" | tr -cd '0-9')
-          args=(--out="$RUNNER_TEMP/vklive.json" --minutes="${minutes:-240}")
+          # Мост Twitch socialMedias крутится на VPS (с IP Azure Twitch закрывает socialMedias через IntegrityCheckFailed)
+          args=(--no-bridge --out="$RUNNER_TEMP/vklive.json" --minutes="${minutes:-240}")
           if [ -n "$VODS" ]; then args+=("--vods=$VODS"); fi
           if [ "$BACKFILL" = "true" ]; then args+=(--backfill); fi
           days=$(printf '%s' "$DAYS" | tr -cd '0-9')

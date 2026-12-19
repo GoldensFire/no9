@@ -309,12 +309,12 @@ export function usageReport() {
  * и берётся с самой мощной (см. --fallback=any в src/indexer/options.js).
  *
  * @param {string} current модель, у которой кончились запросы
- * @param {boolean} any брать любую модель, а не только запасную
+ * @param {{ any?: boolean, exclude?: Set<string>|null }} [options]
  * @returns {string|null} чем продолжать, или null — продолжать нечем
  */
-export function nextSpareModel(current = currentModel(), { any = false } = {}) {
+export function nextSpareModel(current = currentModel(), { any = false, exclude = null } = {}) {
 	const candidates = MODELS
-		.filter(model => (any || model.spare) && model.id !== current)
+		.filter(model => (any || model.spare) && model.id !== current && !exclude?.has(model.id))
 		.sort((a, b) => b.rank - a.rank);
 
 	for (const model of candidates) {

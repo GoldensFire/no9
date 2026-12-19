@@ -28,11 +28,11 @@ export const BATCH_SIZE = 3;
 const NTV_TITLE_RE = /(?<![а-яёa-z0-9])нтв(?![а-яёa-z0-9])|\bntv\b|(?<![а-яё])(?:выпуск|эфир)\s+от(?![а-яё])|своя\s+игра\s+от\s+\d|(?<![а-яё])новый\s+выпуск(?![а-яё])|телепередача|кулешов|игровой\s+стол\s+нтв/i;
 const STUDIO_SHOW_RE = /шоу\s+не\s+своя\s+игра/i;
 const PUBG_SOLO_RE = /\bpubg(?:m|mobile\w*)?\b|пабг\s*мобайл/i;
-const STRICT_SIGAME_RE = /\bsi\s*-?\s*game|си\s*-?\s*г[еэ]йм|сигаме/i;
+const STRICT_SIGAME_RE = /\bsi\s*-?\s*game|(?:си|со)?си\s*-?\s*(?:г[еэ]йм|гам[еа])|си[шж](?:еч)?к[ауеиой]/i;
 const BLOCKED_CHANNEL_RE = /^(?:нтв|ntv|канал\s+коваля|своя\s+игра\s+нтв|своя\s+игра\s*[-—|]\s*нтв)$/i;
 const STALKER_RE = /народная\s+солянка|\bs\.?t\.?a\.?l\.?k\.?e\.?r\.?\b|сталкер.*солянк/i;
 const GUIDE_TITLE_RE = /как\s+(?:создать|сделать|написать|собрать|скачать)\s+(?:свой\s+)?пак|гайд.*(?:sigame|сигейм|си\s*гейм)|(?:sigame|сигейм|си\s*гейм).*гайд|how\s+to\s+(?:create|make).*sigame|siquester|siq\s*editor|туториал.*(?:sigame|пак)/i;
-const CHAPTER_SIGAME_RE = /\bsi\s*-?\s*game|си\s*-?\s*г[еэ]йм|сигаме|сишечк|своя\s+игра|свою\s+игру|свояк|(?<![а-яё])пак(?![а-яё])/i;
+const CHAPTER_SIGAME_RE = /\bsi\s*-?\s*game|(?:си|со)?си\s*-?\s*(?:г[еэ]йм|гам[еа])|си[шж](?:еч)?к[ауеиой]|своя\s+игра|свою\s+игру|своя\s+гра|свою\s+гру|(?:по|в)\s+[«"„'“]?своей\s+игр|свояк|(?<![а-яё])пак(?![а-яё])/i;
 
 function checkTitleAndChannel(title, channelTitle, requireTitleMatch) {
 	const t = String(title || '');

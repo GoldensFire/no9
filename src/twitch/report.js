@@ -25,9 +25,11 @@ export function markdown({ alive, discovery, results, index, took }) {
 			`категория ${stats.category} записей`,
 			stats.sullyReason ? `SullyGnome ${stats.sully} каналов (${stats.sullyReason})` : 'SullyGnome пропущен (фоллбэк)',
 			stats.live ? `live ${stats.live} каналов` : '',
-			stats.search ? `поиск ${stats.search} записей` : '',
+			stats.searchError ? `поиск недоступен (${stats.searchError})` : (stats.search ? `поиск ${stats.search} записей` : ''),
 			stats.clips ? `клипы ${stats.clips} каналов` : '',
 			stats.mentions ? `@упоминания ${stats.mentions}` : '',
+			stats.retries ? `добор ошибок ${stats.retries}` : '',
+			stats.momentsMissing ? `добор глав ${stats.momentsRecovered}/${stats.momentsMissing}` : '',
 		].filter(Boolean).join(', ');
 		const capNote = skipped.probeCap ? `, отложено probe ${skipped.probeCap}` : '';
 		out.push(`Поиск: ${parts}, всего каналов ${stats.channels} → ${stats.videos} записей.`

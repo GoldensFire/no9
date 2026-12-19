@@ -97,7 +97,8 @@ jobs:
           WAVE: ${{ inputs.wave }}
         run: |
           minutes=$(printf '%s' "$MINUTES" | tr -cd '0-9')
-          args=(--out="$RUNNER_TEMP/youtube.json" --minutes="${minutes:-120}")
+          # Мост Twitch socialMedias крутится на VPS (с IP Azure Twitch закрывает socialMedias через IntegrityCheckFailed)
+          args=(--no-bridge --out="$RUNNER_TEMP/youtube.json" --minutes="${minutes:-120}")
           if [ -n "$VIDEOS" ]; then
             args+=("--videos=$VIDEOS")
           fi

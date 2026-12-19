@@ -100,7 +100,7 @@ export async function ensureSchema() {
 
 /** Все уже известные записи (включая старые вечные HIGHLIGHT): номер → строка. */
 export async function knownVods() {
-	const rows = await askRows('SELECT vod_id, channel, status, plan_key, tries FROM twitch_vods');
+	const rows = await askRows('SELECT vod_id, channel, status, plan_key, tries, signs FROM twitch_vods');
 	return new Map(rows.map(r => [String(r.vod_id), r]));
 }
 
@@ -352,6 +352,16 @@ export async function notifyStreamOwners(video, keys) {
 		}
 	}
 	return sent;
+}
+
+/** Пометить удалённые VOD статусом gone (не затирая прежние метаданные). */
+export async function markVodsGone(vodIds, reason = 'запись удалена или скрыта') {
+	if (!vodIds.length) return;
+	const now = Date.now();
+	for (let i = 0; i < vodIds.length; i += 50) {
+		const ids = vodIds.slice(i, i + 50).map(str).join(', ');
+		await askRows(`UPDATE twitch_vods SET status = 'gone', error = ${str(reason)}, scanned_at = ${num(now)} WHERE vod_id IN (${ids})`);
+	}
 }
 
 /** Записи Twitch, которые полоса показывает живыми (внешние площадки с префиксом проверяются отдельно). */

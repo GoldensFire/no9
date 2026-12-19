@@ -32,8 +32,10 @@ export function markdown({ alive, bridge, discovery, results, index, took, stopp
 	}
 	if (discovery) {
 		const { stats, skipped, todo } = discovery;
+		const plNote = stats.playlistsChecked > 0 ? `, ${stats.playlistsChecked} плейлистов (${stats.playlistRaw} видео)` : '';
+		const retryNote = stats.retries > 0 ? `, добор ошибок ${stats.retries}` : '';
 		out.push(`Поиск (${stats.mode}): ${stats.searchQueries} запросов (${stats.searchCalls} вызовов, ${stats.searchRaw} сырых),`
-			+ ` ${stats.channelsChecked} каналов (${stats.channelRaw} видео) → метаданные ${stats.videosFetched}.`
+			+ ` ${stats.channelsChecked} каналов (${stats.channelRaw} видео)${plNote}${retryNote} → метаданные ${stats.videosFetched}.`
 			+ ` К просмотру ${todo.length}; пропущено: уже смотрели ${skipped.seen}, не дались ${skipped.failed},`
 			+ ` старые ${skipped.old}, <15 мин ${skipped.short}, live ${skipped.live}, шум ${skipped.noise}, недоступны ${skipped.missing}.`, '');
 		for (const e of stats.errors) out.push(`- ❌ ${cell(e)}`);

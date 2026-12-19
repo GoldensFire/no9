@@ -45,9 +45,22 @@ async function post(body, tries = 3) {
 	}
 }
 
+function isIntegrityError(e) {
+	return e?.extensions?.code === 'IntegrityCheckFailed' || /failed integrity check/i.test(e?.message || '');
+}
+
 export async function gql(query, variables = {}) {
 	const j = await post({ query, variables });
-	if (j.errors?.length && !j.data) throw new Error(`GQL: ${JSON.stringify(j.errors).slice(0, 300)}`);
+	if (j.errors?.length) {
+		const hasData = j.data && Object.values(j.data).some(v => v !== null && v !== undefined);
+		const integrity = j.errors.some(isIntegrityError) || j.extensions?.challenge?.type === 'integrity';
+		if (!hasData) {
+			const msg = integrity
+				? 'GQL IntegrityCheckFailed (challenge: integrity)'
+				: `GQL: ${JSON.stringify(j.errors).slice(0, 300)}`;
+			throw Object.assign(new Error(msg), { code: integrity ? 'IntegrityCheckFailed' : 'GQLError', errors: j.errors });
+		}
+	}
 	return j.data;
 }
 
@@ -63,8 +76,7 @@ export async function gqlBatch(items, { chunkSize = 30 } = {}) {
 	let integrityErrors = 0;
 	let momentsErrors = 0;
 
-	const isIntegrityOnly = errors => Array.isArray(errors) && errors.length > 0
-		&& errors.every(e => e?.extensions?.code === 'IntegrityCheckFailed' || /failed integrity check/i.test(e?.message || ''));
+	const isIntegrityOnly = errors => Array.isArray(errors) && errors.length > 0 && errors.every(isIntegrityError);
 
 	// На отдельных старых VOD Twitch часто отдаёт service error на подзапросе глав (moments),
 	// при этом весь список видео канала (data) приходит целиком. Повторять весь канал 3 раза из-за
@@ -164,6 +176,7 @@ export function videoOf(node) {
 			from: e.node.positionMilliseconds / 1000,
 			len: e.node.durationMilliseconds / 1000,
 		})),
+		momentsMissing: node.moments === null,
 	};
 }
 
@@ -185,16 +198,16 @@ export async function categoryVideos() {
 	return out;
 }
 
-/** Записи каналов: до 100 архивов + до 10 хайлайтов и загрузок ≥ 10 мин на канал, пачками. */
+/** Записи каналов: до 40 архивов + до 10 хайлайтов и загрузок ≥ 10 мин на канал, пачками по 8. */
 export async function channelVideos(logins) {
 	const res = await gqlBatch(logins.map(l => ({
 		query: `query($l:String!){ user(login:$l){ login
-			videos(first:100, type:ARCHIVE, sort:TIME){ edges{ node{ ${VIDEO} } } }
+			videos(first:40, type:ARCHIVE, sort:TIME){ edges{ node{ ${VIDEO} } } }
 			highlights: videos(first:10, type:HIGHLIGHT, sort:TIME){ edges{ node{ ${VIDEO} } } }
 			uploads: videos(first:10, type:UPLOAD, sort:TIME){ edges{ node{ ${VIDEO} } } }
 		} }`,
 		variables: { l: l },
-	})), { chunkSize: 15 });
+	})), { chunkSize: 8 });
 	const out = [];
 	for (const d of res) {
 		const u = d?.user;
@@ -226,8 +239,8 @@ export async function categoryClips(period = 'LAST_WEEK') {
 }
 
 /** Записи по номерам. Удалённая — null на её месте. */
-export async function videosById(ids) {
-	const res = await gqlBatch(ids.map(id => ({ query: `query($id:ID!){ video(id:$id){ ${VIDEO} } }`, variables: { id } })));
+export async function videosById(ids, { chunkSize = 30 } = {}) {
+	const res = await gqlBatch(ids.map(id => ({ query: `query($id:ID!){ video(id:$id){ ${VIDEO} } }`, variables: { id } })), { chunkSize });
 	return res.map(d => videoOf(d?.video));
 }
 

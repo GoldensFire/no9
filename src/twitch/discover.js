@@ -63,14 +63,18 @@ function liveWindowsFor(video, seenWindowsMap) {
  * @param {{sullyDays: number, forceSully?: boolean, since: number, known: Map, knownChannels: string[], knownTitles?: string[], seenChannels?: string[], seenLatestAt?: number, seenWindows?: Map, rescan?: boolean}} o
  */
 export async function discover(o) {
-	const stats = { category: 0, sully: 0, sullyReason: null, live: 0, search: 0, clips: 0, mentions: 0, channels: 0, videos: 0, errors: [] };
+	const stats = { category: 0, sully: 0, sullyReason: null, live: 0, search: 0, searchError: null, clips: 0, mentions: 0, retries: 0, momentsMissing: 0, momentsRecovered: 0, channels: 0, videos: 0, errors: [] };
 	const seen = new Map(); // номер → { video, sources: Set }
 	const add = (list, source) => {
 		for (const v of list) {
 			if (!v) continue;
 			const e = seen.get(v.id);
-			if (e) e.sources.add(source);
-			else seen.set(v.id, { video: v, sources: new Set([source]) });
+			if (e) {
+				e.sources.add(source);
+				if (e.video.momentsMissing && !v.momentsMissing) e.video = v;
+			} else {
+				seen.set(v.id, { video: v, sources: new Set([source]) });
+			}
 		}
 	};
 
@@ -107,6 +111,7 @@ export async function discover(o) {
 		search = await searchVideos(undefined, { since: o.since });
 		stats.search = search.length;
 	} catch (e) {
+		stats.searchError = e.code === 'IntegrityCheckFailed' ? 'IntegrityCheckFailed' : e.message;
 		stats.errors.push(`поиск VOD: ${e.message}`);
 	}
 
@@ -195,6 +200,61 @@ export async function discover(o) {
 		}
 	}
 
+	// Прямая очередь добора error-записей (tries < MAX_TRIES), если не попали через каналы/категорию
+	const retryIds = [];
+	for (const [id, row] of o.known || []) {
+		if (row.status !== 'error' || Number(row.tries || 0) >= MAX_TRIES) continue;
+		if (seen.has(id)) continue;
+		retryIds.push(id);
+	}
+	const goneRetryIds = [];
+	if (retryIds.length) {
+		const batch = retryIds.slice(0, 50);
+		stats.retries = batch.length;
+		try {
+			const full = await videosById(batch);
+			full.forEach((v, i) => {
+				if (v) add([v], 'retry');
+				else goneRetryIds.push(batch[i]);
+			});
+		} catch (e) {
+			stats.errors.push(`добор ошибок: ${e.message}`);
+		}
+	}
+
+	// Добор глав для свежих VOD, у которых в channelVideos подзапрос moments вернул null (сбой GQL):
+	// иначе многоигровая запись с нейтральным заголовком молча отсеется как notSigame.
+	const missingMomentsIds = [];
+	for (const { video } of seen.values()) {
+		if (!video.momentsMissing) continue;
+		if (video.type !== 'HIGHLIGHT' && video.createdAt < o.since) continue;
+		if (video.status === 'RECORDING') continue;
+		const row = o.rescan ? null : o.known?.get(video.id);
+		if (row) {
+			if (row.status === 'done' && String(row.plan_key || '').startsWith(`${PLAN_VERSION}/`)) continue;
+			if (row.status === 'subonly' || row.status === 'gone') continue;
+			if (row.status === 'error' && row.tries >= MAX_TRIES) continue;
+		}
+		missingMomentsIds.push(video.id);
+	}
+	if (missingMomentsIds.length) {
+		const batch = missingMomentsIds.slice(0, 150);
+		stats.momentsMissing = missingMomentsIds.length;
+		try {
+			const full = await videosById(batch, { chunkSize: 8 });
+			for (const v of full) {
+				if (!v || v.momentsMissing) continue;
+				const e = seen.get(v.id);
+				if (e) {
+					e.video = v;
+					stats.momentsRecovered++;
+				}
+			}
+		} catch (e) {
+			stats.errors.push(`добор глав moments: ${e.message}`);
+		}
+	}
+
 	const allTodo = [];
 	const skipped = { old: 0, notSigame: 0, recording: 0, seen: 0, subonly: 0, gone: 0, failed: 0, probeCap: 0 };
 	for (const { video, sources } of seen.values()) {
@@ -226,5 +286,5 @@ export async function discover(o) {
 		}
 		todo.push(item);
 	}
-	return { todo, stats, skipped };
+	return { todo, stats, skipped, goneRetryIds };
 }

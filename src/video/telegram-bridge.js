@@ -18,12 +18,15 @@ import { channelRecords, parseVkliveBlogUrl, parseVkliveRecordRef } from '../vkl
 import { parseVkChannelUrl, parseVkVideoRef, resolveVkChannel } from '../vkvideo/api.js';
 import { cleanVideoId, parseYoutubeChannelRef, resolveChannels } from '../youtube/api.js';
 import { ensureYoutubeSchema, knownYoutubeChannels, knownYoutubeVideos, upsertYoutubeChannels } from '../youtube/store.js';
-import { collectTwitchExternalRefs } from './bridge.js';
+import { collectTwitchExternalRefs, parseTelegramChannelUrl } from './bridge.js';
 import {
-	confirmedTwitchLogins, enqueueTelegramVideos, ensureExtSchema, getKvJson, getKvTime,
-	knownExtChannels, knownExtVideos, markExtChannelsChecked, setKvJson, setKvTime,
+	enqueueTelegramVideos, ensureExtSchema, getKvTime,
+	knownExtChannels, knownExtVideos, markExtChannelsChecked,
 	upsertExtChannels,
 } from './store.js';
+import { syncAllTwitchBridges } from './twitch-social-bridge.js';
+
+export { parseTelegramChannelUrl };
 
 const TG_PLATFORM = 'telegram';
 const WEEK_MS = 7 * 864e5;
@@ -31,40 +34,10 @@ const FETCH_TIMEOUT_MS = 20_000;
 const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36';
 const sleep = ms => new Promise(res => setTimeout(res, ms));
 
-const RESERVED_TG_SLUGS = new Set([
-	's', 'c', 'iv', 'share', 'joinchat', 'addstickers', 'addtheme', 'addemoji',
-	'proxy', 'socks', 'setlanguage', 'bg', 'login', 'contact', 'boost', 'nft',
-	'giftcode', 'invoice', 'addlist', 'telegram', 'durov',
-]);
-
 const TG_SIGAME_HINT_RE = new RegExp(
 	`${SIGAME_TITLE_RE.source}|свояк|своячок|сигейм|си\\s*гейм|sigame`,
 	'i',
 );
-
-/** Разобрать публичную ссылку Telegram-канала (t.me/<slug> или t.me/s/<slug>). */
-export function parseTelegramChannelUrl(rawUrl) {
-	if (!rawUrl) return null;
-	let s = String(rawUrl).trim();
-	if (!/^https?:\/\//i.test(s)) s = `https://${s}`;
-	let u;
-	try {
-		u = new URL(s);
-	} catch {
-		return null;
-	}
-	const host = u.hostname.toLowerCase().replace(/^www\./, '');
-	if (host !== 't.me' && host !== 'telegram.me' && host !== 'telegram.dog') return null;
-	const parts = u.pathname.split('/').filter(Boolean);
-	if (!parts.length) return null;
-	const rawSlug = parts[0].toLowerCase() === 's' ? (parts[1] || '') : parts[0];
-	const slug = rawSlug.trim().replace(/^@/, '');
-	if (!slug || slug.startsWith('+')) return null;
-	const lower = slug.toLowerCase();
-	if (RESERVED_TG_SLUGS.has(lower) || lower.endsWith('bot')) return null;
-	if (!/^[a-zA-Z][a-zA-Z0-9_]{3,31}$/.test(slug)) return null;
-	return { slug, key: lower };
-}
 
 /** Мост Twitch → Telegram: собрать публичные Telegram-каналы SIGame-стримеров. */
 export async function bridgeTwitchToTelegram(twitchLogins, knownSlugs, knownLogins, { checkedCache = null, force = false } = {}) {
@@ -322,7 +295,7 @@ export function options(argv = process.argv.slice(2)) {
 		: null;
 	return {
 		channels: channels && channels.length ? channels : null,
-		limit: a.limit !== undefined ? Number(a.limit) : 120,
+		limit: a.limit !== undefined ? Number(a.limit) : 300,
 		syncChannels: !!a['sync-channels'],
 		noBridge: !!a['no-bridge'],
 		dry: !!a.dry,
@@ -341,26 +314,15 @@ export async function run(o = options()) {
 		await ensureYoutubeSchema();
 		tgChannels = await knownExtChannels(TG_PLATFORM);
 
-		const lastBridge = await getKvTime('tg_bridge_at');
+		const lastBridge = await getKvTime('unified_bridge_at');
 		const bridgeDue = !o.channels && !o.noBridge && (
 			o.syncChannels || tgChannels.length === 0 || started - lastBridge >= WEEK_MS
 		);
 		if (bridgeDue) {
-			const logins = await confirmedTwitchLogins();
-			const knownSlugs = new Set(tgChannels.map(c => String(c.channel_id)));
-			const knownLogins = new Set(tgChannels.map(c => String(c.twitch_login || '').toLowerCase()).filter(Boolean));
-			const checkedCache = await getKvJson('tg_bridge_checked', { full: {}, partial: {} });
-			const res = await bridgeTwitchToTelegram(logins, knownSlugs, knownLogins, { checkedCache, force: o.syncChannels });
-			if (res.channels.length) {
-				await upsertExtChannels(TG_PLATFORM, res.channels.map(c => ({ ...c, sigameDelta: 0 })));
+			bridgeStats = await syncAllTwitchBridges({ force: o.syncChannels });
+			if (bridgeStats.added?.telegram > 0) {
 				tgChannels = await knownExtChannels(TG_PLATFORM);
 			}
-			if (res.checkedCache && (res.checked > 0 || o.syncChannels)) {
-				await setKvJson('tg_bridge_checked', res.checkedCache);
-			}
-			await setKvTime('tg_bridge_at', started);
-			bridgeStats = res;
-			console.log(`мост Twitch → Telegram: проверено ${res.checked} каналов, добавлено ${res.channels.length}`);
 		}
 	}
 
@@ -432,11 +394,15 @@ export async function run(o = options()) {
 			if (freshRefs.length) {
 				const resolved = await resolveChannels(freshRefs.slice(0, 40));
 				const toAdd = [];
-				for (const ch of resolved.values()) {
-					if (!knownYtCh.has(ch.id)) {
-						knownYtCh.add(ch.id);
-						toAdd.push({ id: ch.id, title: ch.title, source: 'telegram' });
-					}
+				for (const ch of resolved) {
+					if (!ch?.channelId || knownYtCh.has(ch.channelId)) continue;
+					knownYtCh.add(ch.channelId);
+					toAdd.push({
+						channelId: ch.channelId,
+						title: ch.title || '',
+						handle: ch.handle || null,
+						source: 'telegram',
+					});
 				}
 				if (toAdd.length) {
 					await upsertYoutubeChannels(toAdd);

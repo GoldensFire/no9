@@ -12,7 +12,7 @@ import { ocrPool, ocrWorkers } from './ocr.js';
 import { windowsOf } from './plan.js';
 import { details, markdown, windowsText, writeSummary } from './report.js';
 import { scanVod } from './scan.js';
-import { aliveVods, ensureSchema, knownChannels, knownTitles, knownVods, linkGames, markAlive, notifyStreamOwners, savePackStreams, saveVods, seenChannels, seenWindows, setKvJson } from './store.js';
+import { aliveVods, ensureSchema, knownChannels, knownTitles, knownVods, linkGames, markAlive, markVodsGone, notifyStreamOwners, savePackStreams, saveVods, seenChannels, seenWindows, setKvJson } from './store.js';
 import { checkVideos, videosById } from './twitch.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -154,6 +154,9 @@ export async function run(o = options()) {
 					wave,
 				});
 				items = discovery.todo;
+				if (useD1 && discovery.goneRetryIds?.length) {
+					await markVodsGone(discovery.goneRetryIds);
+				}
 			}
 
 			if (o.discoverOnly) {

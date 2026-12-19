@@ -210,6 +210,7 @@ export function normalizeVkVideo(v, owners = new Map()) {
 	const dateSec = Number(v.date || v.adding_date || 0);
 	const publishedAt = dateSec > 1e12 ? dateSec : (dateSec > 0 ? dateSec * 1000 : 0);
 	const embedUrl = platform ? null : normalizeEmbedUrl(v.player, ownerId, videoId);
+	const externalUrl = platform ? String(v.files?.external || v.player || '').trim() || null : null;
 	const hlsUrl = v.files?.hls || v.files?.hls_ondemand || v.files?.hls_fmp4 || null;
 	const views = v.views != null && Number.isFinite(Number(v.views)) ? Number(v.views) : null;
 	const restricted = Boolean(v.restriction || v.is_private || v.content_restricted);
@@ -226,6 +227,7 @@ export function normalizeVkVideo(v, owners = new Map()) {
 		length: Math.round(Number(v.duration || 0)),
 		views,
 		platform,
+		externalUrl,
 		isLive,
 		hlsUrl,
 		embedUrl,

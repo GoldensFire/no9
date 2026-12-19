@@ -25,6 +25,15 @@ export const FAMILIES = {
 };
 
 /**
+ * Явные ранги флагманских моделей одной версии: внутри линейки Gemini 4
+ * модели различаются кодовым именем, а не цифрой версии (Helium > Hydrogen).
+ */
+const FLAGSHIP_RANKS = {
+	'gemini-4-hydrogen': 204,
+	'gemini-4-helium': 205,
+};
+
+/**
  * Сила модели по её названию и семейству.
  *
  * Сначала все Flash-Lite по возрастанию версии, затем старшие Flash (100+),
@@ -32,6 +41,10 @@ export const FAMILIES = {
  * любая модель старшего семейства сильнее любой младшего.
  */
 export function modelRankOf(id, family) {
+	if (Object.hasOwn(FLAGSHIP_RANKS, id)) {
+		return FLAGSHIP_RANKS[id];
+	}
+
 	const version = Number(FAMILY_ID.exec(id)?.[1] ?? /gemini-(\d+(?:\.\d+)?)-/.exec(id)?.[1]);
 
 	if (!Number.isFinite(version)) {
@@ -50,7 +63,7 @@ export function modelRankOf(id, family) {
 }
 
 /** Описание модели по названию: семейство, пределы, ранг. */
-export function describeModel(id, { title, note, family } = {}) {
+export function describeModel(id, { title, note, family, rank } = {}) {
 	const kind = family ?? (FAMILY_ID.exec(id)?.[2] ? 'lite' : 'flash');
 
 	return {
@@ -58,7 +71,7 @@ export function describeModel(id, { title, note, family } = {}) {
 		title: title ?? id,
 		note: note ?? '',
 		family: kind,
-		rank: modelRankOf(id, kind),
+		rank: rank ?? modelRankOf(id, kind),
 		...FAMILIES[kind],
 	};
 }
@@ -96,7 +109,15 @@ export const BASE_MODELS = [
 	}),
 	describeModel('gemini-4-hydrogen', {
 		title: 'Gemini 4 Hydrogen',
-		note: 'Лучшая сейчас доступная модель. Для важных паков и точечного перескана',
+		note: 'Мощная флагманская модель. Для важных паков, запасного хода после Helium и перескана',
+		family: 'flagship',
+	}),
+	describeModel('gemini-4-helium', {
+		title: 'Gemini 4 Helium',
+		note: 'Лучшая сейчас доступная модель. Для новых паков, важных паков и точечного перескана',
 		family: 'flagship',
 	}),
 ];
+
+/** Самая мощная модель в базовом списке (с неё начинается разметка новых паков). */
+export const STRONGEST_MODEL = [...BASE_MODELS].sort((a, b) => b.rank - a.rank)[0].id;

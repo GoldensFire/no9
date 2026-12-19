@@ -10,6 +10,36 @@ import { gqlBatch } from '../twitch/twitch.js';
 const BRIDGE_FULL_TTL_MS = 60 * 864e5;
 const BRIDGE_PARTIAL_TTL_MS = 30 * 864e5;
 
+const RESERVED_TG_SLUGS = new Set([
+	's', 'c', 'iv', 'share', 'joinchat', 'addstickers', 'addtheme', 'addemoji',
+	'proxy', 'socks', 'setlanguage', 'bg', 'login', 'contact', 'boost', 'nft',
+	'giftcode', 'invoice', 'addlist', 'telegram', 'durov',
+]);
+
+/** Разобрать публичную ссылку Telegram-канала (t.me/<slug> или t.me/s/<slug>). */
+export function parseTelegramChannelUrl(rawUrl) {
+	if (!rawUrl) return null;
+	let s = String(rawUrl).trim();
+	if (!/^https?:\/\//i.test(s)) s = `https://${s}`;
+	let u;
+	try {
+		u = new URL(s);
+	} catch {
+		return null;
+	}
+	const host = u.hostname.toLowerCase().replace(/^www\./, '');
+	if (host !== 't.me' && host !== 'telegram.me' && host !== 'telegram.dog') return null;
+	const parts = u.pathname.split('/').filter(Boolean);
+	if (!parts.length) return null;
+	const rawSlug = parts[0].toLowerCase() === 's' ? (parts[1] || '') : parts[0];
+	const slug = rawSlug.trim().replace(/^@/, '');
+	if (!slug || slug.startsWith('+')) return null;
+	const lower = slug.toLowerCase();
+	if (RESERVED_TG_SLUGS.has(lower) || lower.endsWith('bot')) return null;
+	if (!/^[a-zA-Z][a-zA-Z0-9_]{3,31}$/.test(slug)) return null;
+	return { slug, key: lower };
+}
+
 function extractFreeUrls(text, hostPattern) {
 	if (!text) return [];
 	const re = new RegExp(`(?:https?:\\/\\/|${hostPattern})[^\\s<>"')\\]]+`, 'gi');

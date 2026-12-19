@@ -50,7 +50,7 @@ export async function ensureYoutubeSchema() {
 
 /** Все уже просмотренные YouTube-видео: video_id → строка. */
 export async function knownYoutubeVideos() {
-	const rows = await askRows('SELECT video_id, channel_id, status, plan_key, tries FROM youtube_videos');
+	const rows = await askRows('SELECT video_id, channel_id, status, plan_key, tries, signs FROM youtube_videos');
 	return new Map(rows.map(r => [String(r.video_id), r]));
 }
 
@@ -168,10 +168,11 @@ export async function saveYoutubeVideos(rows) {
 
 /** Добавить или обновить YouTube-каналы в youtube_channels. */
 export async function upsertYoutubeChannels(channels) {
-	if (!channels.length) return;
+	const valid = channels.filter(c => c?.channelId && String(c.channelId).trim());
+	if (!valid.length) return;
 	const now = Date.now();
-	for (let i = 0; i < channels.length; i += 40) {
-		const values = channels.slice(i, i + 40).map(c => `(${[
+	for (let i = 0; i < valid.length; i += 40) {
+		const values = valid.slice(i, i + 40).map(c => `(${[
 			str(c.channelId),
 			str((c.title || '').slice(0, 200)),
 			str(c.handle || null),
@@ -216,6 +217,16 @@ export async function saveYoutubePackStreams(video, packs) {
 	const linked = await linkGames(adapter, packs);
 	const notified = await notifyStreamOwners(adapter, fresh);
 	return { fresh, linked, notified };
+}
+
+/** Пометить удалённые YouTube-видео статусом gone (не затирая прежние метаданные). */
+export async function markYoutubeGone(videoIds, reason = 'видео удалено или недоступно') {
+	if (!videoIds.length) return;
+	const now = Date.now();
+	for (let i = 0; i < videoIds.length; i += 50) {
+		const ids = videoIds.slice(i, i + 50).map(str).join(', ');
+		await askRows(`UPDATE youtube_videos SET status = 'gone', error = ${str(reason)}, scanned_at = ${num(now)} WHERE video_id IN (${ids})`);
+	}
 }
 
 /** Живые YouTube-записи, которые сейчас стоят в pack_streams. */

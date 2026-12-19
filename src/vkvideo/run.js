@@ -10,11 +10,14 @@ import { buildIndexAuto } from '../twitch/index.js';
 import { createHlsScanner, HLS_PLAN_KEY, scanHlsVideo } from '../video/hls.js';
 import { details, markdown, writeSummary } from '../video/report.js';
 import {
-	aliveExtVideos, confirmedTwitchLogins, ensureExtSchema, extChannelYieldStats,
+	aliveExtVideos, confirmedTwitchLogins, enqueueTelegramVideos, ensureExtSchema, extChannelYieldStats,
 	getKvJson, getKvTime, knownExtChannels, knownExtVideos, markAliveExt,
 	markExtChannelsChecked, pruneTelegramQueue, readTelegramQueue, saveExtPackStreams,
 	saveExtVideos, setKvJson, setKvTime, upsertExtChannels,
 } from '../video/store.js';
+import { cleanVideoId } from '../youtube/api.js';
+import { shouldSkipVideo as shouldSkipYoutubeVideo } from '../youtube/plan.js';
+import { knownYoutubeVideos } from '../youtube/store.js';
 import {
 	parseVkVideoRef, videosByIds, VKVIDEO_HEADERS, vkvideoWatchUrl,
 } from './api.js';
@@ -166,6 +169,7 @@ export async function run(o = options()) {
 				// 1. Что смотреть
 				let items = [];
 				let discovery = null;
+				const forwardedYoutube = new Map();
 				if (o.videos) {
 					const rawIds = o.videos.map(r => r.id);
 					const { videos, missing } = await videosByIds(rawIds);
@@ -198,6 +202,11 @@ export async function run(o = options()) {
 						deep: loopMode || o.backfill,
 					});
 					items = discovery.todo;
+					for (const ytRef of discovery.externalYoutube || []) {
+						if (ytRef?.id && !forwardedYoutube.has(ytRef.id)) {
+							forwardedYoutube.set(ytRef.id, ytRef);
+						}
+					}
 					if (useD1) {
 						if (discovery.discoveredChannels.length) {
 							await upsertExtChannels(PLATFORM, discovery.discoveredChannels.map(c => ({ ...c, sigameDelta: 0 })));
@@ -207,6 +216,7 @@ export async function run(o = options()) {
 						}
 						if (tgQueue.length) {
 							const doneIds = new Set([...known.keys()].map(k => k.replace(/^vk:/, '')));
+							for (const id of discovery.prunedExtraIds || []) doneIds.add(id);
 							await pruneTelegramQueue(PLATFORM, doneIds);
 						}
 					}
@@ -269,6 +279,26 @@ export async function run(o = options()) {
 
 						if (!res) {
 							if (v.platform) {
+								if (v.platform === 'YouTube' && v.externalUrl) {
+									const ytId = cleanVideoId(v.externalUrl);
+									if (ytId && !forwardedYoutube.has(ytId)) {
+										const ytChk = shouldSkipYoutubeVideo({
+											title: v.title,
+											channelTitle: v.channelTitle,
+											length: v.length,
+											isLive: v.isLive,
+										});
+										if (!ytChk.skip) {
+											forwardedYoutube.set(ytId, {
+												id: ytId,
+												sigameHint: false,
+												slug: `vk:${v.channelId || ''}`,
+												postedAt: v.publishedAt || 0,
+												source: 'vkvideo',
+											});
+										}
+									}
+								}
 								res = { status: 'restricted', frames: 0, signs: 0, planKey: HLS_PLAN_KEY, error: `внешняя вставка (${v.platform})`, packs: [], near: [], names: [], inside: [] };
 							} else if (v.restricted) {
 								res = { status: 'restricted', frames: 0, signs: 0, planKey: HLS_PLAN_KEY, error: 'видео с ограничением доступа', packs: [], near: [], names: [], inside: [] };
@@ -334,6 +364,18 @@ export async function run(o = options()) {
 
 				if (useD1 && processedTgIds.size > 0 && tgQueue.length > 0) {
 					await pruneTelegramQueue(PLATFORM, processedTgIds).catch(() => {});
+				}
+
+				if (useD1 && forwardedYoutube.size > 0) {
+					try {
+						const ytKnown = await knownYoutubeVideos();
+						const addedYt = await enqueueTelegramVideos('youtube', [...forwardedYoutube.values()], new Set(ytKnown.keys()));
+						if (addedYt > 0) {
+							console.log(`проброшено YouTube-вставок в очередь YouTube: ${addedYt} (из ${forwardedYoutube.size})`);
+						}
+					} catch (e) {
+						console.warn(`не удалось пробросить YouTube-вставки в очередь: ${e.message}`);
+					}
 				}
 
 				writeSummary(markdown({

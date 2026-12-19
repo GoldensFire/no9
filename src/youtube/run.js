@@ -17,7 +17,7 @@ import { pruneTelegramQueue, readTelegramQueue } from '../video/store.js';
 import {
 	aliveYoutubeVideos, channelYieldStats, confirmedTwitchLogins, ensureYoutubeSchema,
 	getKvJson, getKvTime, knownYoutubeChannels, knownYoutubeVideos, markAliveYoutube,
-	markChannelsChecked, saveYoutubePackStreams, saveYoutubeVideos, setKvJson, setKvTime,
+	markChannelsChecked, markYoutubeGone, saveYoutubePackStreams, saveYoutubeVideos, setKvJson, setKvTime,
 	upsertYoutubeChannels,
 } from './store.js';
 
@@ -232,6 +232,9 @@ export async function run(o = options()) {
 				items = discovery.todo;
 				if (useD1 && discovery.checkedChannelIds.length) {
 					await markChannelsChecked(discovery.checkedChannelIds);
+				}
+				if (useD1 && discovery.goneRetryIds?.length) {
+					await markYoutubeGone(discovery.goneRetryIds);
 				}
 				if (useD1 && tgQueue.length) {
 					const prune = new Set(known.keys());

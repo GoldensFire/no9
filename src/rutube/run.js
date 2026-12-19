@@ -203,6 +203,7 @@ export async function run(o = options()) {
 						}
 						if (tgQueue.length) {
 							const doneIds = new Set([...known.keys()].map(k => k.replace(/^rt:/, '')));
+							for (const id of discovery.prunedExtraIds || []) doneIds.add(id);
 							await pruneTelegramQueue(PLATFORM, doneIds);
 						}
 					}

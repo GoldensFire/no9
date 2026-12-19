@@ -144,7 +144,7 @@ export function normalizeRutubeVideo(raw) {
  * @param {string} query
  * @param {{ maxPages?: number, duration?: string, created?: '' | 'today' | 'week' | 'month' | 'year', since?: number }} [opts]
  */
-export async function searchVideos(query, { maxPages = 3, duration = 'over_20', created = '', since = 0 } = {}) {
+export async function searchVideos(query, { maxPages = 3, duration = '', created = '', since = 0 } = {}) {
 	const out = [];
 	const seen = new Set();
 

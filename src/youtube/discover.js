@@ -5,8 +5,10 @@
 //      SIGame-стримеров из twitch_vods (одной пачкой Twitch GQL + resolveChannels).
 
 import { gqlBatch } from '../twitch/twitch.js';
+import { SIGAME_TITLE_RE } from '../twitch/plan.js';
 import { MAX_TRIES } from '../twitch/store.js';
-import { apiMode, channelUploads, isDataQuotaHit, parseYoutubeChannelRef, resolveChannels, searchVideos, videosById } from './api.js';
+import { pickChannelsFair } from '../video/channels.js';
+import { apiMode, channelUploads, isDataQuotaHit, parseYoutubeChannelRef, playlistVideos, resolveChannels, searchPlaylists, searchVideos, videosById } from './api.js';
 import { shouldSkipPreview, shouldSkipVideo } from './plan.js';
 
 /** 11 проверенных запросов (9 базовых из youtube-gemini-plan.md + 2 высокоточных RU-запроса). */
@@ -22,6 +24,14 @@ export const SEARCH_QUERIES = [
 	'своя игра twitch',
 	'своя игра твич',
 	'своя игра солянка',
+];
+
+export const PLAYLIST_SEARCH_QUERIES = [
+	'своя игра sigame',
+	'sigame',
+	'сигейм',
+	'своя игра стрим',
+	'своя игра пак',
 ];
 
 /** Дополнительные запросы для глубоких волн бесконечного обхода (wave >= 2, через бесплатный InnerTube). */
@@ -239,12 +249,11 @@ export async function discover({
 	const publishedAfter = backfill || deep || days <= 0 ? 0 : now - days * 864e5;
 	const channelCutoff = (!backfill && !deep && publishedAfter > 0) ? now - Math.max(days, 14) * 864e5 : 0;
 	const baseMode = apiMode();
-	// В локальном режиме и при глубоком обходе (backfill/deep) поиск и обход каналов
-	// идут через бесплатный InnerTube (search + browse не ловят bot-wall даже с облачных IP),
-	// сберегая суточную квоту Data API v3 (10 000 ед./сут) для videos.list (1 ед. за 50 видео),
-	// потому что именно InnerTube player блокируется проверкой на бота с датацентров.
+	// Обход каналов всегда идёт через бесплатный InnerTube browse (не ловит bot-wall даже с облачных IP
+	// и позволяет ежедневно обходить 380+ каналов без расхода квоты Data API v3).
+	// Поиск при backfill/deep/local тоже идёт через InnerTube, сберегая квоту Data API v3 для videos.list.
 	const useInnertubeSearch = preferInnertubeSearch || backfill || deep || baseMode !== 'data-v3' || isDataQuotaHit();
-	const useInnertubeChannels = preferInnertubeSearch || backfill || deep || baseMode !== 'data-v3' || isDataQuotaHit();
+	const useInnertubeChannels = true;
 	// В Data API v3 страница поиска = 50 видео (и жёсткий лимит 100 вызовов/сут),
 	// а в InnerTube страница = ~20 видео и квоты нет: в локальном и backfill-режимах сразу
 	// ищем через InnerTube (8 + 6 стр. на волне 1 и глубже на следующих волнах),
@@ -262,12 +271,17 @@ export async function discover({
 		: SEARCH_QUERIES;
 
 	const stats = {
-		mode: baseMode === 'data-v3' && useInnertubeSearch ? 'data-v3 (videos) + innertube (search/channels)' : baseMode,
+		mode: baseMode === 'data-v3'
+			? (useInnertubeSearch ? 'data-v3 (videos) + innertube (search/channels)' : 'data-v3 (search/videos) + innertube (channels)')
+			: baseMode,
 		searchQueries: 0,
 		searchCalls: 0,
 		searchRaw: 0,
 		channelsChecked: 0,
 		channelRaw: 0,
+		playlistsChecked: 0,
+		playlistRaw: 0,
+		retries: 0,
 		videosFetched: 0,
 		errors: [],
 	};
@@ -344,7 +358,8 @@ export async function discover({
 		}
 	}
 
-	// 2. Известные YouTube-каналы: паковые и ещё не проверенные первыми, затем по давности обхода.
+	// 2. Известные YouTube-каналы: справедливый отбор без голодания хвоста (50% приоритетные + 50% старейшие).
+	// Через бесплатный InnerTube browse ежедневный срез 380 каналов проходит всю базу ~2 145 каналов за ≤6 дней.
 	const channelRank = c => {
 		const y = yieldOf(c.channel_id);
 		if (y.withPacks > 0) return 3;
@@ -352,14 +367,23 @@ export async function discover({
 		if (y.scanned >= 5 && y.withPacks === 0) return 0;
 		return 1;
 	};
-	const sortedChannels = [...channels]
-		.filter(c => (c.sigame_videos || 0) > 0 || c.source === 'twitch' || c.source === 'telegram' || c.source === 'manual')
-		.sort((a, b) => channelRank(b) - channelRank(a) || (a.last_checked_at || 0) - (b.last_checked_at || 0));
-	// В глубоком/бесконечном режиме обходим все известные каналы, не отрезая хвост после 250
-	const channelPool = deep ? sortedChannels : sortedChannels.slice(0, backfill ? 250 : 120);
+	const eligibleChannels = [...channels]
+		.filter(c => c.channel_id && ((c.sigame_videos || 0) > 0 || c.source === 'twitch' || c.source === 'telegram' || c.source === 'manual'));
+	const compareYtPriority = (a, b) => channelRank(b) - channelRank(a) || (a.last_checked_at || 0) - (b.last_checked_at || 0);
+	const sortedChannels = [...eligibleChannels].sort(compareYtPriority);
+	// В глубоком/бесконечном режиме обходим все известные каналы, в ежедневном — 380 с 50/50 квотой для хвоста
+	const channelLimit = deep ? sortedChannels.length : (backfill ? 450 : 380);
+	const channelPool = deep
+		? sortedChannels
+		: pickChannelsFair(eligibleChannels, channelLimit, {
+			getId: c => c.channel_id,
+			getLastCheckedAt: c => Number(c.last_checked_at || 0),
+			comparePriority: compareYtPriority,
+			oldestShare: 0.5,
+		});
 
 	const checkedChannelIds = [];
-	const CHANNEL_CONCURRENCY = 5;
+	const CHANNEL_CONCURRENCY = 8;
 	let chCursor = 0;
 	const channelWorker = async () => {
 		while (chCursor < channelPool.length) {
@@ -392,6 +416,55 @@ export async function discover({
 	};
 	await Promise.all(Array.from({ length: Math.min(CHANNEL_CONCURRENCY, channelPool.length) }, channelWorker));
 
+	// 2.4 Поиск и обход YouTube-плейлистов (type=playlist, через бесплатный InnerTube):
+	// если само название плейлиста матчит SIGAME_TITLE_RE (и не отсекается стоп-фильтрами НТВ/шоу),
+	// то ролики внутри него идут с requireTitleMatch = false (ловит «Кооп-стрим», «ЧУЖАЯ ИГРА» и т. п.).
+	const playlistHintIds = new Set();
+	const foundPlaylists = new Map();
+	const plSearchPages = (backfill || deep) ? 2 : 1;
+	for (const pq of PLAYLIST_SEARCH_QUERIES) {
+		try {
+			const res = await searchPlaylists(pq, { maxPages: plSearchPages, useInnertube: true });
+			for (const pl of res.playlists || []) {
+				if (!pl?.id || foundPlaylists.has(pl.id)) continue;
+				const titleMatches = SIGAME_TITLE_RE.test(pl.title || '');
+				const chk = shouldSkipPreview({ title: pl.title, channelTitle: pl.channelTitle }, { requireTitleMatch: false });
+				if (chk.skip) continue;
+				// Плейлисты без явного SIGame в названии берём только с высокоточных запросов (и для их роликов оставляем requireTitleMatch: true)
+				const strictQuery = /sigame|сигейм/i.test(pq);
+				if (!titleMatches && !strictQuery) continue;
+				foundPlaylists.set(pl.id, { ...pl, sigameTitle: titleMatches });
+			}
+		} catch (e) {
+			stats.errors.push(`плейлисты «${pq}»: ${e.message}`);
+		}
+	}
+	const plLimit = (backfill || deep) ? 60 : 20;
+	const plMaxVideos = (backfill || deep) ? 200 : 60;
+	// Сначала плейлисты с SIGame в названии, потом прочие с высокоточных запросов
+	const plPool = [...foundPlaylists.values()]
+		.sort((a, b) => Number(b.sigameTitle) - Number(a.sigameTitle))
+		.slice(0, plLimit);
+	let plCursor = 0;
+	const plWorker = async () => {
+		while (plCursor < plPool.length) {
+			const pl = plPool[plCursor++];
+			try {
+				const res = await playlistVideos(pl.id, { maxResults: plMaxVideos, useInnertube: true });
+				stats.playlistsChecked++;
+				stats.playlistRaw += res.ids.length;
+				for (const item of res.items || res.ids) {
+					const vid = typeof item === 'string' ? item : item?.id;
+					if (vid && pl.sigameTitle) playlistHintIds.add(vid);
+					addCandidate(item, 'playlist');
+				}
+			} catch (e) {
+				stats.errors.push(`плейлист ${pl.id}: ${e.message}`);
+			}
+		}
+	};
+	await Promise.all(Array.from({ length: Math.min(5, plPool.length) }, plWorker));
+
 	// 2.5 Прямые ссылки из Telegram-моста (ловит unlisted-ролики и архивы из постов стримеров)
 	const tgRefIds = new Set();
 	const tgHintIds = new Set();
@@ -402,6 +475,22 @@ export async function discover({
 		addCandidate(id, ref.source || 'telegram');
 		if (ref.sigameHint) tgHintIds.add(id);
 	}
+
+	// 2.6 Прямая очередь добора error-записей (tries < MAX_TRIES), независимо от окна days и среза каналов
+	const retryIds = new Set();
+	const retryRows = [];
+	for (const row of known.values()) {
+		if (row.status !== 'error' || Number(row.tries || 0) >= MAX_TRIES) continue;
+		const id = String(row.video_id || '').trim();
+		if (!/^[A-Za-z0-9_-]{11}$/.test(id) || sessionSkipped?.has(id) || candidates.has(id)) continue;
+		retryRows.push(row);
+	}
+	retryRows.sort((a, b) => Number(b.signs || 0) - Number(a.signs || 0) || Number(a.tries || 0) - Number(b.tries || 0));
+	for (const row of retryRows.slice(0, 60)) {
+		retryIds.add(String(row.video_id));
+		addCandidate(String(row.video_id), 'retry');
+	}
+	stats.retries = retryIds.size;
 
 	const prunedExtraIds = [];
 	const skipped = {
@@ -445,11 +534,13 @@ export async function discover({
 		const p = entry.preview;
 		if (p) {
 			const fromTelegram = tgRefIds.has(id);
-			if (!fromTelegram && channelCutoff > 0 && p.publishedAt > 0 && p.publishedAt < channelCutoff) {
+			const fromRetry = retryIds.has(id);
+			const fromPlaylist = playlistHintIds.has(id);
+			if (!fromTelegram && !fromRetry && !fromPlaylist && channelCutoff > 0 && p.publishedAt > 0 && p.publishedAt < channelCutoff) {
 				skipped.old++;
 				continue;
 			}
-			const pre = shouldSkipPreview(p, { requireTitleMatch: !tgHintIds.has(id) });
+			const pre = shouldSkipPreview(p, { requireTitleMatch: !(tgHintIds.has(id) || fromRetry || fromPlaylist) });
 			if (pre.skip) {
 				noteSkipReason(pre.reason);
 				if (fromTelegram && pre.reason !== 'прямой эфир / анонс') prunedExtraIds.push(id);
@@ -499,8 +590,10 @@ export async function discover({
 	}
 	stats.videosFetched = videos.size;
 	skipped.missing = missing.length;
+	const goneRetryIds = [];
 	for (const id of missing) {
 		if (tgRefIds.has(id)) prunedExtraIds.push(id);
+		if (retryIds.has(id)) goneRetryIds.push(id);
 	}
 	if (botChecked > 0) {
 		const hint = isDataQuotaHit()
@@ -515,11 +608,13 @@ export async function discover({
 	for (const [id, v] of videos) {
 		const srcs = [...(candidates.get(id)?.sources || [])];
 		const fromTelegram = srcs.some(s => s.startsWith('telegram'));
-		if (!fromTelegram && channelCutoff > 0 && v.publishedAt > 0 && v.publishedAt < channelCutoff) {
+		const fromRetry = retryIds.has(id);
+		const fromPlaylist = playlistHintIds.has(id);
+		if (!fromTelegram && !fromRetry && !fromPlaylist && channelCutoff > 0 && v.publishedAt > 0 && v.publishedAt < channelCutoff) {
 			skipped.old++;
 			continue;
 		}
-		const check = shouldSkipVideo(v, { requireTitleMatch: !tgHintIds.has(id) });
+		const check = shouldSkipVideo(v, { requireTitleMatch: !(tgHintIds.has(id) || fromRetry || fromPlaylist) });
 		if (check.skip) {
 			noteSkipReason(check.reason);
 			if (fromTelegram && check.reason !== 'прямой эфир / анонс') prunedExtraIds.push(id);
@@ -551,7 +646,10 @@ export async function discover({
 		let tier;
 		let rate = 0;
 
-		if (pub >= freshCutoff && !cold) {
+		if (retryIds.has(v.id)) {
+			tier = 5;
+			rate = Number(known.get(v.id)?.signs || 0) >= 5 ? 1 : 0.8;
+		} else if (pub >= freshCutoff && !cold) {
 			tier = 5;
 			rate = y.scanned > 0 ? y.withPacks / y.scanned : 0.5;
 		} else if (y.withPacks > 0) {
@@ -580,6 +678,7 @@ export async function discover({
 		skipped,
 		checkedChannelIds,
 		prunedExtraIds,
+		goneRetryIds,
 		channelsTotal: sortedChannels.length,
 		maxWave: YOUTUBE_MAX_WAVE,
 	};

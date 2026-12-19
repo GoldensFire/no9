@@ -29,17 +29,32 @@ function isFatalGeminiError(error) {
 export let geminiQuotaSpent = false;
 
 /**
- * Кончились суточные запросы: перейти на запасную модель или свернуть полосу.
- *
- * Зовётся оттуда, где раньше стояло просто «geminiQuotaSpent = true». Разница
- * в одном: сперва спрашивается, есть ли чем продолжать (см. nextSpareModel
- * в models.js), и только если нечем — ночь на этом кончается.
+ * Модели, которые уже отказали в этом запуске (кончились сутки, перегрузка 503
+ * или модель закрыта для ключа). Не даёт каскаду --fallback=any метаться по кругу
+ * между двумя перегруженными моделями вместо спуска строго по убыванию силы.
+ */
+const skippedModels = new Set();
+
+/** Является ли отказ проблемой именно конкретной модели, а не всего ключа. */
+function isModelUnavailableError(error, model) {
+	if (error.status === 401) {
+		return false;
+	}
+
+	return error.status === 404
+		|| error.status === 403
+		|| usage(model).unavailable;
+}
+
+/**
+ * Перейти на следующую по силе живую модель, если запуску разрешён --fallback.
  *
  * @param {string} step от чьего имени писать в лог
- * @param {string} model модель, которой этот запрос отказали
- * @returns {boolean} перешли ли на другую: false — полоса сворачивается
+ * @param {string} model модель, которой отказали
+ * @param {string} reason короткое объяснение для лога
+ * @returns {boolean} перешли ли на другую: false — продолжать нечем
  */
-function switchModel(step, model) {
+function stepDownModel(step, model, reason) {
 	if (!fallback) {
 		return false;
 	}
@@ -52,16 +67,32 @@ function switchModel(step, model) {
 		return true;
 	}
 
-	const next = nextSpareModel(model, { any: fallbackAny });
+	skippedModels.add(model);
+	const next = nextSpareModel(model, { any: fallbackAny, exclude: skippedModels });
 
 	if (!next) {
 		return false;
 	}
 
 	useModel(next);
-	say(step, `у ${model} суточные запросы кончились — перехожу на ${next}. ${usageLine(next)}`);
+	say(step, `${model}: ${reason} — перехожу на ${next}. ${usageLine(next)}`);
 
 	return true;
+}
+
+/**
+ * Кончились суточные запросы: перейти на запасную модель или свернуть полосу.
+ *
+ * Зовётся оттуда, где раньше стояло просто «geminiQuotaSpent = true». Разница
+ * в одном: сперва спрашивается, есть ли чем продолжать (см. nextSpareModel
+ * в models.js), и только если нечем — ночь на этом кончается.
+ *
+ * @param {string} step от чьего имени писать в лог
+ * @param {string} model модель, которой этот запрос отказали
+ * @returns {boolean} перешли ли на другую: false — полоса сворачивается
+ */
+function switchModel(step, model) {
+	return stepDownModel(step, model, 'суточные запросы кончились');
 }
 
 /**
@@ -69,8 +100,8 @@ function switchModel(step, model) {
  *
  * Обычная ошибка (сеть, оборванный ответ) полосу не трогает: следующий пак
  * вполне может разобраться. Ошибка, после которой следующий получит то же самое,
- * сворачивает полосу — кроме одного случая: кончившиеся суточные запросы можно
- * пережить, перейдя на запасную модель.
+ * сворачивает полосу — кроме одного случая: кончившиеся суточные запросы или
+ * недоступность конкретной модели можно пережить, перейдя на следующую по силе.
  *
  * @param {string} step от чьего имени писать в лог
  * @param {Error} error что пришло
@@ -81,9 +112,13 @@ export function noteGeminiFailure(step, error, model) {
 		return;
 	}
 
-	// Кончились сутки у этой модели, а не у ключа: если есть чем продолжать,
-	// полоса не сворачивается вовсе — просто дальше спрашивается другая
+	// Кончились сутки или модель закрыта/недоступна: если есть чем продолжать,
+	// полоса не сворачивается вовсе — просто дальше спрашивается следующая
 	if (error.quota === true && switchModel(step, model)) {
+		return;
+	}
+
+	if (isModelUnavailableError(error, model) && stepDownModel(step, model, 'недоступна для ключа')) {
 		return;
 	}
 
@@ -92,44 +127,29 @@ export function noteGeminiFailure(step, error, model) {
 }
 
 /**
- * Модель перегружена и после всех повторов: перейти на другую, если запуску
- * это разрешено (--fallback), — и тогда шаг спрашивает про те же паки ещё раз.
+ * Модель перегружена, недоступна или выбрала сутки: перейти на следующую по силе,
+ * если запуску это разрешено (--fallback), — и тогда шаг спрашивает про те же
+ * паки ещё раз.
  *
- * Нужно ежечасному обходу: у него пак один, а следующий запуск GitHub может
- * отложить на полдня, и пак всё это время висит на сайте без типа и описания.
- * Ночь ключа --fallback не берёт и этим не пользуется: у неё неразмеченное
- * подберёт следующая ночь, а менять модель из-за минутного всплеска незачем.
+ * Нужно свежему обходу (начинает с самой мощной модели — Gemini 4 Helium — и при
+ * сбое/квоте спускается строго по убыванию: Hydrogen → 3.8 Flash → ... → Lite).
  *
  * @returns {boolean} перешли ли на другую модель
  */
 export function overloadSwitch(step, error, model) {
-	// Запасная, на которую перешли от перегрузки, может тут же ответить
-	// «суточные кончились» (18.11.2026: flash-lite перегружена, у 3.8-flash
-	// квоты на бесплатном ключе нет) — тогда идём к следующей тем же путём,
-	// что и при кончившихся лимитах
 	if (error.quota === true) {
 		return switchModel(step, model);
 	}
 
-	if (error.overloaded !== true || !fallback) {
+	if (isModelUnavailableError(error, model)) {
+		return stepDownModel(step, model, 'недоступна');
+	}
+
+	if (error.overloaded !== true) {
 		return false;
 	}
 
-	// Другой работник уже переключил — повторяем на той, что стоит сейчас
-	if (model !== activeModel()) {
-		return true;
-	}
-
-	const next = nextSpareModel(model, { any: fallbackAny });
-
-	if (!next) {
-		return false;
-	}
-
-	useModel(next);
-	say(step, `${model} перегружена — перехожу на ${next}. ${usageLine(next)}`);
-
-	return true;
+	return stepDownModel(step, model, 'перегружена');
 }
 
 /** Что написать, сворачивая полосу. Кончившиеся лимиты — не поломка. */
@@ -152,24 +172,31 @@ export function geminiReady(step) {
 		return false;
 	}
 
-	const left = usage(activeModel());
+	// Если стартовая модель уже закрыта для ключа или выбрала лимит за сегодня —
+	// при включённом --fallback спускаемся сразу к сильнейшей живой модели
+	while (true) {
+		const current = activeModel();
+		const left = usage(current);
 
-	if (left.unavailable) {
-		say(step, `пропускаю: модель ${activeModel()} закрыта для этого ключа (${left.refusal ?? 'без объяснений'})`);
-		return false;
-	}
+		if (left.unavailable) {
+			if (stepDownModel(step, current, `закрыта для ключа (${left.refusal ?? 'без объяснений'})`)) {
+				continue;
+			}
 
-	// Лимиты кончились ещё до начала шага — обычное дело для второго прохода ночи:
-	// первый уже выбрал сутки. Переход на запасную модель годится и здесь
-	if (left.spentOut) {
-		if (switchModel(step, activeModel())) {
-			return true;
+			say(step, `пропускаю: модель ${current} закрыта для этого ключа (${left.refusal ?? 'без объяснений'})`);
+			return false;
 		}
 
-		say(step, `пропускаю: у ${activeModel()} лимиты на сегодня уже кончились (${usageLine(activeModel())})`);
-		geminiQuotaSpent = true;
-		return false;
-	}
+		if (left.spentOut || (left.exact && left.left !== null && left.left <= 0)) {
+			if (switchModel(step, current)) {
+				continue;
+			}
 
-	return true;
+			say(step, `пропускаю: у ${current} лимиты на сегодня уже кончились (${usageLine(current)})`);
+			geminiQuotaSpent = true;
+			return false;
+		}
+
+		return true;
+	}
 }

@@ -8,6 +8,7 @@
 import { isSigame, isSvoyakShow, SIGAME_TITLE_RE } from '../twitch/plan.js';
 import { MAX_TRIES } from '../twitch/store.js';
 import { collectTwitchExternalRefs } from '../video/bridge.js';
+import { pickChannelsFair } from '../video/channels.js';
 import {
 	categoryClips, categoryLiveStreams, categoryRecords, channelRecords,
 	getRecordDetails, parseVkliveBlogUrl, parseVkliveRecordRef, VKLIVE_MIN_LENGTH_S,
@@ -98,6 +99,7 @@ export async function discover({
 		liveChannels: 0,
 		channelsChecked: 0,
 		channelRecordsRaw: 0,
+		retries: 0,
 		errors: [],
 	};
 	const skipped = { seen: 0, failed: 0, short: 0, restricted: 0, processing: 0, notSigame: 0 };
@@ -114,24 +116,24 @@ export async function discover({
 
 	const candidates = new Map(); // vodId → { video, source, priority }
 	const addCandidate = (v, source, fromCategory = false) => {
-		if (!v || !v.vodId) return;
+		if (!v || !v.vodId) return 'invalid';
 		if (v.isHidden || !v.hasAccess) {
 			skipped.restricted++;
-			return;
+			return 'restricted';
 		}
 		if (v.processState && v.processState !== 'done' && v.processState !== 'ready') {
 			skipped.processing++;
-			return;
+			return 'processing';
 		}
 		if (!v.length || v.length < VKLIVE_MIN_LENGTH_S) {
 			skipped.short++;
-			return;
+			return 'short';
 		}
 		const inCategory = fromCategory || isSigame(v.category);
 		if (!inCategory) {
 			if (!SIGAME_TITLE_RE.test(v.title) || isSvoyakShow({ title: v.title, game: v.category })) {
 				skipped.notSigame++;
-				return;
+				return 'notSigame';
 			}
 		}
 		const prev = candidates.get(v.vodId);
@@ -143,6 +145,7 @@ export async function discover({
 				prev.source = `${source}+${prev.source}`;
 			}
 		}
+		return null;
 	};
 
 	// 1. Все VOD категории SIGame
@@ -175,16 +178,25 @@ export async function discover({
 	}
 
 	// 2.5 Прямые ссылки из Telegram-моста
+	const prunedExtraIds = [];
 	for (const ref of extraRefs) {
-		const parsed = parseVkliveRecordRef(ref?.id);
-		if (!parsed || candidates.has(parsed.vodId)) continue;
+		const rawRefId = String(ref?.id || '').trim();
+		const parsed = parseVkliveRecordRef(rawRefId);
+		if (!parsed) {
+			if (rawRefId) prunedExtraIds.push(rawRefId);
+			continue;
+		}
+		if (candidates.has(parsed.vodId)) continue;
 		const prev = known.get(parsed.vodId);
 		if (prev && !rescan && (prev.status !== 'error' || Number(prev.tries || 0) >= MAX_TRIES)) continue;
 		try {
 			const det = await getRecordDetails(parsed.blogUrl, parsed.recordId);
-			if (!det.gone && !det.restricted && det.record) {
+			if (det.gone || det.restricted || !det.record) {
+				prunedExtraIds.push(rawRefId);
+			} else {
 				rememberChannel(det.record.channelId, det.record.channelTitle, 'telegram');
-				addCandidate(det.record, ref.source || 'telegram', Boolean(ref.sigameHint));
+				const reason = addCandidate(det.record, ref.source || 'telegram', Boolean(ref.sigameHint));
+				if (reason && reason !== 'processing') prunedExtraIds.push(rawRefId);
 			}
 		} catch (e) {
 			if (stats.errors.length < 10) stats.errors.push(`tg ${parsed.vodId}: ${e.message}`);
@@ -209,22 +221,23 @@ export async function discover({
 		}
 	}
 
-	// Сортируем каналы: давно не проверявшиеся и дающие паки — первыми
-	const channelBatchLimit = fullHistory ? (waveDepth === 1 ? 120 : 250) : 60;
+	// Справедливый отбор каналов: новые + 50% высокоотдачных + 50% старейших по last_checked_at (без голодания)
+	const channelBatchLimit = fullHistory ? (waveDepth === 1 ? 120 : 250) : 80;
 	const channelMaxPages = fullHistory ? (waveDepth === 1 ? 3 : waveDepth === 2 ? 8 : 15) : 1;
-	const orderedChannels = [...channelPool.values()].sort((a, b) => {
-		const aNever = a.lastCheckedAt === 0 ? 1 : 0;
-		const bNever = b.lastCheckedAt === 0 ? 1 : 0;
-		if (aNever !== bNever) return bNever - aNever;
-		// На глубоких волнах идём по давности проверки, чтобы гарантированно пройти все каналы
-		if (fullHistory && waveDepth >= 2) {
-			return a.lastCheckedAt - b.lastCheckedAt;
-		}
-		const ya = channelScore(a.channelId, channelYield);
-		const yb = channelScore(b.channelId, channelYield);
-		if (Math.abs(ya - yb) > 0.15) return yb - ya;
-		return a.lastCheckedAt - b.lastCheckedAt;
-	}).slice(0, channelBatchLimit);
+	const allChannels = [...channelPool.values()];
+	const orderedChannels = (fullHistory && waveDepth >= 2)
+		? allChannels.sort((a, b) => a.lastCheckedAt - b.lastCheckedAt).slice(0, channelBatchLimit)
+		: pickChannelsFair(allChannels, channelBatchLimit, {
+			getId: c => c.channelId.toLowerCase(),
+			getLastCheckedAt: c => c.lastCheckedAt,
+			comparePriority: (a, b) => {
+				const ya = channelScore(a.channelId, channelYield);
+				const yb = channelScore(b.channelId, channelYield);
+				if (Math.abs(ya - yb) > 0.15) return yb - ya;
+				return a.lastCheckedAt - b.lastCheckedAt;
+			},
+			oldestShare: 0.5,
+		});
 
 	const checkedChannelIds = [];
 	for (const ch of orderedChannels) {
@@ -238,6 +251,39 @@ export async function discover({
 			if (stats.errors.length < 10) stats.errors.push(`канал ${ch.channelId}: ${e.message}`);
 		}
 		await sleep(100);
+	}
+
+	// 3.5 Прямая очередь добора error-записей (tries < MAX_TRIES), независимо от окна days и среза каналов
+	const retryRows = [];
+	for (const row of known.values()) {
+		if (row.status !== 'error' || Number(row.tries || 0) >= MAX_TRIES) continue;
+		if (candidates.has(row.vod_id)) continue;
+		retryRows.push(row);
+	}
+	retryRows.sort((a, b) => Number(b.signs || 0) - Number(a.signs || 0) || Number(a.tries || 0) - Number(b.tries || 0) || Number(b.published_at || 0) - Number(a.published_at || 0));
+	for (const row of retryRows) {
+		const ref = parseVkliveRecordRef(row.vod_id);
+		if (!ref) continue;
+		const retrySigns = Number(row.signs || 0);
+		candidates.set(row.vod_id, {
+			video: {
+				vodId: ref.vodId,
+				id: `${ref.blogUrl}/${ref.recordId}`,
+				recordId: ref.recordId,
+				channelId: row.channel_id || ref.blogUrl,
+				channelTitle: row.channel_title || row.channel_id || ref.blogUrl,
+				title: row.title || '',
+				publishedAt: Number(row.published_at || 0),
+				length: Number(row.length_s || 0),
+				category: '',
+				embedUrl: row.embed_url || null,
+			},
+			source: 'retry',
+			inCategory: retrySigns >= 5,
+			isRetry: true,
+			retrySigns,
+		});
+		stats.retries++;
 	}
 
 	// 4. Отсекаем уже просмотренные (кроме --rescan и ошибок с tries < MAX_TRIES)
@@ -258,7 +304,7 @@ export async function discover({
 		todo.push(entry);
 	}
 
-	// Порядок очереди: категория SIGame выше прочих, свежие и высокоотдачные каналы первыми
+	// Порядок очереди: категория SIGame и подтверждённые retry выше прочих, свежие и высокоотдачные каналы первыми
 	todo.sort((a, b) => {
 		if (a.inCategory !== b.inCategory) return a.inCategory ? -1 : 1;
 		const ya = channelScore(a.video.channelId, channelYield);
@@ -267,8 +313,9 @@ export async function discover({
 		return (b.video.publishedAt || 0) - (a.video.publishedAt || 0);
 	});
 
+	const retryNote = stats.retries > 0 ? `, добор ошибок ${stats.retries}` : '';
 	const summaryLine = `Поиск VK Видео Live: категория ${stats.categoryRecords} VOD, клипы ${stats.clipsChannels}, эфир ${stats.liveChannels},`
-		+ ` проверено ${stats.channelsChecked} каналов (${stats.channelRecordsRaw} записей).`
+		+ ` проверено ${stats.channelsChecked} каналов (${stats.channelRecordsRaw} записей)${retryNote}.`
 		+ ` К просмотру ${todo.length}; пропущено: уже смотрели ${skipped.seen}, не дались ${skipped.failed},`
 		+ ` <15 мин ${skipped.short}, закрытые ${skipped.restricted}, в обработке ${skipped.processing}, не SIGame ${skipped.notSigame}.`;
 
@@ -277,6 +324,7 @@ export async function discover({
 		todo,
 		discoveredChannels: [...discoveredChannels.values()],
 		checkedChannelIds,
+		prunedExtraIds,
 		channelsTotal: channelPool.size,
 		maxWave,
 		stats,

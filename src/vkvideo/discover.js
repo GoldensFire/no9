@@ -6,6 +6,9 @@
 
 import { MAX_TRIES } from '../twitch/store.js';
 import { collectTwitchExternalRefs } from '../video/bridge.js';
+import { pickChannelsFair } from '../video/channels.js';
+import { cleanVideoId } from '../youtube/api.js';
+import { shouldSkipVideo as shouldSkipYoutubeVideo } from '../youtube/plan.js';
 import {
 	channelVideos, parseVkChannelUrl, resolveVkChannel, searchVideos, videosByIds,
 } from './api.js';
@@ -128,22 +131,46 @@ export async function discover({
 		searchRaw: 0,
 		channelsChecked: 0,
 		channelRaw: 0,
+		retries: 0,
+		externalYoutube: 0,
 		errors: [],
 	};
 	const skipped = { seen: 0, failed: 0, external: 0, short: 0, live: 0, noise: 0 };
 
 	const discoveredChannels = new Map();
+	const externalYoutube = new Map(); // ytId → item для очереди YouTube
 	const candidates = new Map(); // vodId → { video, source }
 
 	const addCandidate = (v, source, { requireTitleMatch = true } = {}) => {
-		if (!v || !v.vodId) return;
+		if (!v || !v.vodId) return 'invalid';
 		const chk = shouldSkipVkVideo(v, { requireTitleMatch });
 		if (chk.skip) {
-			if (chk.reason?.startsWith('внешняя')) skipped.external++;
-			else if (chk.reason?.includes('короче')) skipped.short++;
+			if (chk.reason?.startsWith('внешняя')) {
+				skipped.external++;
+				if (v.platform === 'YouTube' && v.externalUrl) {
+					const ytId = cleanVideoId(v.externalUrl);
+					if (ytId && !externalYoutube.has(ytId)) {
+						const ytChk = shouldSkipYoutubeVideo({
+							title: v.title,
+							channelTitle: v.channelTitle,
+							length: v.length,
+							isLive: v.isLive,
+						}, { requireTitleMatch });
+						if (!ytChk.skip) {
+							externalYoutube.set(ytId, {
+								id: ytId,
+								sigameHint: !requireTitleMatch,
+								slug: `vk:${v.channelId || ''}`,
+								postedAt: v.publishedAt || 0,
+								source: 'vkvideo',
+							});
+						}
+					}
+				}
+			} else if (chk.reason?.includes('короче')) skipped.short++;
 			else if (chk.reason?.includes('эфир')) skipped.live++;
 			else skipped.noise++;
-			return;
+			return chk.reason || 'skip';
 		}
 		if (!candidates.has(v.vodId)) {
 			candidates.set(v.vodId, { video: v, source });
@@ -155,6 +182,7 @@ export async function discover({
 				source: source === 'channel' ? 'channel' : 'search',
 			});
 		}
+		return null;
 	};
 
 	// 1. Поиск по запросам (по дате, а при backfill — ещё и по релевантности)
@@ -178,12 +206,18 @@ export async function discover({
 	}
 
 	// 1.5 Прямые ссылки из Telegram-моста (особенно актуально для архивов и закрытых заголовков)
+	const prunedExtraIds = [];
 	if (extraRefs.length) {
 		const freshIds = [];
 		const refById = new Map();
 		for (const ref of extraRefs) {
-			const id = String(ref?.id || '').replace(/^vk:/, '').trim();
-			if (!/^-?\d+_\d+$/.test(id) || candidates.has(`vk:${id}`)) continue;
+			const rawRefId = String(ref?.id || '').trim();
+			const id = rawRefId.replace(/^vk:/, '').trim();
+			if (!/^-?\d+_\d+$/.test(id)) {
+				if (rawRefId) prunedExtraIds.push(rawRefId);
+				continue;
+			}
+			if (candidates.has(`vk:${id}`)) continue;
 			const prev = known.get(`vk:${id}`);
 			if (prev && !rescan && (prev.status !== 'error' || Number(prev.tries || 0) >= MAX_TRIES)) continue;
 			freshIds.push(id);
@@ -191,10 +225,12 @@ export async function discover({
 		}
 		if (freshIds.length) {
 			try {
-				const { videos } = await videosByIds(freshIds);
+				const { videos, missing } = await videosByIds(freshIds);
+				for (const id of missing || []) prunedExtraIds.push(id);
 				for (const [id, v] of videos) {
 					const ref = refById.get(id);
-					addCandidate(v, ref?.source || 'telegram', { requireTitleMatch: !ref?.sigameHint });
+					const reason = addCandidate(v, ref?.source || 'telegram', { requireTitleMatch: !ref?.sigameHint });
+					if (reason && !reason.includes('эфир')) prunedExtraIds.push(id);
 				}
 			} catch (e) {
 				if (stats.errors.length < 15) stats.errors.push(`tg queue: ${e.message}`);
@@ -220,24 +256,26 @@ export async function discover({
 		}
 	}
 
-	const channelBatchLimit = fullHistory ? (waveDepth === 1 ? 60 : 200) : 35;
+	// Справедливый отбор каналов: новые + 50% приоритетных (Twitch-мост/отдача) + 50% старейших по last_checked_at
+	const channelBatchLimit = fullHistory ? (waveDepth === 1 ? 80 : 200) : 60;
 	const channelMaxPages = fullHistory
 		? (waveDepth === 1 ? 4 : waveDepth === 2 ? 10 : waveDepth === 3 ? 15 : 20)
 		: 2;
-	const orderedChannels = [...channelPool.values()].sort((a, b) => {
-		const aNever = a.lastCheckedAt === 0 ? 1 : 0;
-		const bNever = b.lastCheckedAt === 0 ? 1 : 0;
-		if (aNever !== bNever) return bNever - aNever;
-		// На глубоких волнах (wave >= 2) идём строго по давности проверки, чтобы обойти ВСЕ каналы базы без голодания хвоста
-		if (fullHistory && waveDepth >= 2) {
-			return a.lastCheckedAt - b.lastCheckedAt;
-		}
-		if (a.fromTwitch !== b.fromTwitch) return a.fromTwitch ? -1 : 1;
-		const ya = channelScore(a.channelId, channelYield);
-		const yb = channelScore(b.channelId, channelYield);
-		if (Math.abs(ya - yb) > 0.15) return yb - ya;
-		return a.lastCheckedAt - b.lastCheckedAt;
-	}).slice(0, channelBatchLimit);
+	const allChannels = [...channelPool.values()];
+	const orderedChannels = (fullHistory && waveDepth >= 2)
+		? allChannels.sort((a, b) => a.lastCheckedAt - b.lastCheckedAt).slice(0, channelBatchLimit)
+		: pickChannelsFair(allChannels, channelBatchLimit, {
+			getId: c => c.channelId,
+			getLastCheckedAt: c => c.lastCheckedAt,
+			comparePriority: (a, b) => {
+				if (a.fromTwitch !== b.fromTwitch) return a.fromTwitch ? -1 : 1;
+				const ya = channelScore(a.channelId, channelYield);
+				const yb = channelScore(b.channelId, channelYield);
+				if (Math.abs(ya - yb) > 0.15) return yb - ya;
+				return a.lastCheckedAt - b.lastCheckedAt;
+			},
+			oldestShare: 0.5,
+		});
 
 	const checkedChannelIds = [];
 	for (const ch of orderedChannels) {
@@ -250,6 +288,35 @@ export async function discover({
 		} catch (e) {
 			if (stats.errors.length < 15) stats.errors.push(`канал ${ch.channelId}: ${e.message}`);
 		}
+	}
+
+	// 2.5 Прямая очередь добора error-записей (tries < MAX_TRIES), независимо от окна days и среза каналов
+	const retryRows = [];
+	for (const row of known.values()) {
+		if (row.status !== 'error' || Number(row.tries || 0) >= MAX_TRIES) continue;
+		if (candidates.has(row.vod_id)) continue;
+		retryRows.push(row);
+	}
+	retryRows.sort((a, b) => Number(b.signs || 0) - Number(a.signs || 0) || Number(a.tries || 0) - Number(b.tries || 0) || Number(b.published_at || 0) - Number(a.published_at || 0));
+	for (const row of retryRows) {
+		const rawId = String(row.vod_id || '').replace(/^vk:/, '');
+		if (!/^-?\d+_\d+$/.test(rawId)) continue;
+		candidates.set(row.vod_id, {
+			video: {
+				vodId: row.vod_id,
+				id: rawId,
+				channelId: String(row.channel_id || rawId.split('_')[0] || ''),
+				channelTitle: row.channel_title || '',
+				title: row.title || '',
+				publishedAt: Number(row.published_at || 0),
+				length: Number(row.length_s || 0),
+				embedUrl: row.embed_url || null,
+			},
+			source: 'retry',
+			isRetry: true,
+			retrySigns: Number(row.signs || 0),
+		});
+		stats.retries++;
 	}
 
 	// 3. Отсекаем уже просмотренные (кроме --rescan и ошибок с tries < MAX_TRIES)
@@ -271,14 +338,20 @@ export async function discover({
 	}
 
 	todo.sort((a, b) => {
+		const aHot = a.isRetry && a.retrySigns >= 5 ? 1 : 0;
+		const bHot = b.isRetry && b.retrySigns >= 5 ? 1 : 0;
+		if (aHot !== bHot) return bHot - aHot;
 		const ya = channelScore(a.video.channelId, channelYield);
 		const yb = channelScore(b.video.channelId, channelYield);
 		if (Math.abs(ya - yb) > 0.25) return yb - ya;
 		return (b.video.publishedAt || 0) - (a.video.publishedAt || 0);
 	});
 
+	stats.externalYoutube = externalYoutube.size;
+	const retryNote = stats.retries > 0 ? `, добор ошибок ${stats.retries}` : '';
+	const ytNote = stats.externalYoutube > 0 ? `, YouTube-вставок ${stats.externalYoutube}` : '';
 	const summaryLine = `Поиск VK Видео: ${stats.searchQueries} запросов (${stats.searchRaw} сырых),`
-		+ ` ${stats.channelsChecked} каналов (${stats.channelRaw} видео).`
+		+ ` ${stats.channelsChecked} каналов (${stats.channelRaw} видео)${retryNote}${ytNote}.`
 		+ ` К просмотру ${todo.length}; пропущено: уже смотрели ${skipped.seen}, не дались ${skipped.failed},`
 		+ ` внешние ${skipped.external}, <15 мин ${skipped.short}, live ${skipped.live}, шум/НТВ ${skipped.noise}.`;
 
@@ -286,7 +359,9 @@ export async function discover({
 	return {
 		todo,
 		discoveredChannels: [...discoveredChannels.values()],
+		externalYoutube: [...externalYoutube.values()],
 		checkedChannelIds,
+		prunedExtraIds,
 		channelsTotal: channelPool.size,
 		maxWave,
 		stats,

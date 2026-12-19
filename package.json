@@ -43,7 +43,8 @@
     "vkvideo:loop": "node --no-warnings scripts/vkvideo.js --backfill --loop",
     "rutube": "node --no-warnings scripts/rutube.js",
     "rutube:loop": "node --no-warnings scripts/rutube.js --backfill --loop",
-    "tg:bridge": "node --no-warnings scripts/telegram-bridge.js"
+    "tg:bridge": "node --no-warnings scripts/telegram-bridge.js",
+    "twitch:bridge": "node --no-warnings scripts/twitch-social-bridge.js"
   },
   "engines": {
     "node": ">=22"

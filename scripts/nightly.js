@@ -65,6 +65,7 @@ import { fileURLToPath } from 'node:url';
 import { spawn } from 'node:child_process';
 import { DatabaseSync } from 'node:sqlite';
 import { config } from '../src/config.js';
+import { STRONGEST_MODEL } from '../src/gemini-models.js';
 import { pullPendingRescans, markRescans } from './deploy/rescan.js';
 import { purgeVpsCache } from './deploy/d1.js';
 
@@ -102,28 +103,14 @@ const deploy = !process.argv.includes('--no-deploy');
 const NIGHT_MODEL = '--model=gemini-3.5-flash-lite';
 
 /**
- * ...а у ежечасного обхода — не одна, и это не отмена сказанного выше,
- * а другая задача.
- *
- * Всё рассуждение про «разметка вперемешку хуже, чем разметка не сегодня»
- * держится на числах ночи: там очередь на тысячи паков, переключение решает,
- * чем размечена ПОЛОВИНА БАЗЫ, и выбирается модель не по качеству, а по тому,
- * у какой к трём часам остались запросы.
- *
- * У ежечасного обхода очередь — один пак. Тот, что появился в обсуждении час
- * назад. Упереться в лимит он может ровно одним способом: ночь перед этим
- * выбрала суточную квоту до дна, — и тогда выбор у него не «эта модель или
- * та», а «сильнейшая из живых или никакая». Никакая означает карточку без типа,
- * без описания, без сложности и без обложки, висящую серой строкой до следующей
- * ночи; и это, в отличие от ночного случая, не «сделаем завтра», а прямая
- * потеря — доделывать её придётся тем же самым запросом, только сутки спустя.
- *
- * Поэтому здесь переход разрешён, и разрешён по всем моделям подряд, начиная
- * с самой мощной: двадцати суточных запросов старшего Flash хватает на двадцать
- * таких паков, то есть на сутки с лихвой (см. --fallback=any
- * в src/indexer/options.js и nextSpareModel в src/models.js).
+ * А все НОВЫЕ паки (и ежечасный обход --only-fresh, и забег за свежим в начале
+ * ночи) размечаются сильнейшими доступными моделями по убыванию: начинаем
+ * с флагмана (STRONGEST_MODEL = gemini-4-helium), а если он сейчас недоступен,
+ * перегружен или выбрал суточный лимит — спускаемся по рангу вниз
+ * (Hydrogen → 3.8 Flash → 3.7 Flash → ... → 3.5 Flash-Lite → 3.1 Flash-Lite).
  */
-const HOUR_FALLBACK = '--fallback=any';
+const FRESH_MODEL = `--model=${STRONGEST_MODEL}`;
+const FRESH_FALLBACK = '--fallback=any';
 
 /**
  * Сколько всего минут отпущено ночи — вместе с выкладкой.
@@ -565,10 +552,14 @@ if (doFresh) {
 	const steamCheckArg = hasSteam && !onlyFresh && !indexerArgs.includes('--steam-check')
 		? ['--steam-check']
 		: [];
+	const hasExplicitModel = indexerArgs.some(arg => arg.startsWith('--model='));
+	const hasExplicitFallback = indexerArgs.some(arg => arg === '--fallback' || arg.startsWith('--fallback='));
 
 	const fresh = await run(process.execPath, [...INDEXER_NODE_FLAGS, 'src/indexer.js',
-		`--steps=${FRESH_STEPS}`, `--fresh=${freshDays}`, `--minutes=${timeLeft()}`, NIGHT_MODEL,
-		...(onlyFresh ? [TAIL, HOUR_FALLBACK] : []), ...steamCheckArg, ...indexerArgs]);
+		`--steps=${FRESH_STEPS}`, `--fresh=${freshDays}`, `--minutes=${timeLeft()}`,
+		...(hasExplicitModel ? [] : [FRESH_MODEL]),
+		...(hasExplicitFallback ? [] : [FRESH_FALLBACK]),
+		...(onlyFresh ? [TAIL] : []), ...steamCheckArg, ...indexerArgs]);
 
 	// Сорвавшийся забег ночь не отменяет: он про несколько десятков паков,
 	// а впереди вся остальная база. Молчать о нём нельзя — но и бросать

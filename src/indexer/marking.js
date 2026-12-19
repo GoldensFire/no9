@@ -18,7 +18,7 @@ import { activeModel, tokensLine } from '../gemini/api.js';
 import { analyzePacks } from '../gemini/analyze.js';
 import { classifyThemes } from '../gemini/themes.js';
 import { describePack } from '../gemini/summary.js';
-import { usageLine } from '../models.js';
+import { MODELS, usageLine } from '../models.js';
 import {
 	listThemes, computeShares, toPrimary, computeFranchises, computeAreas, computeHolidays,
 	computeOtherKinds, computeGenres, computeForms, computeDecades, computeOrigin,
@@ -228,10 +228,24 @@ export async function refreshTopics() {
 				return;
 			}
 
-			const model = activeModel();
+			let model = activeModel();
 
 			try {
-				const marks = await classifyThemes(themes);
+				let marks;
+
+				for (let tries = 0; ; tries++) {
+					try {
+						marks = await classifyThemes(themes);
+						break;
+					} catch (error) {
+						if (tries >= MODELS.length || !overloadSwitch('topics', error, model)) {
+							throw error;
+						}
+
+						model = activeModel();
+					}
+				}
+
 				saveTopics('topics', label, row, themes, marks, model, tally);
 			} catch (error) {
 				say('topics', `${label} «${row.name}»: ${error.message}`);
@@ -296,14 +310,29 @@ export async function refreshSummaries() {
 			const themes = listThemes(row.id, normalizeRounds(row.rounds));
 			const label = bar.label();
 
-			const model = activeModel();
+			let model = activeModel();
 
 			try {
-				const { summary, translations, audience, language } = await describePack({
-					name: row.name ?? '',
-					about: row.comment_text ?? '',
-					themes,
-				});
+				let result;
+
+				for (let tries = 0; ; tries++) {
+					try {
+						result = await describePack({
+							name: row.name ?? '',
+							about: row.comment_text ?? '',
+							themes,
+						});
+						break;
+					} catch (error) {
+						if (tries >= MODELS.length || !overloadSwitch('summary', error, model)) {
+							throw error;
+						}
+
+						model = activeModel();
+					}
+				}
+
+				const { summary, translations, audience, language } = result;
 
 				const saved = saveSummary(row, model, summary, audience, language, translations);
 
@@ -496,15 +525,14 @@ export async function refreshAnalysis() {
 
 				let answers;
 
-				// Перегружена или кончились сутки — ещё раз другой моделью, если
-				// запуску можно переходить (см. overloadSwitch в src/indexer/model.js).
-				// До трёх моделей: первая запасная сама бывает без квоты
+				// Перегружена, недоступна или кончились сутки — ещё раз следующей
+				// по силе моделью, если запуску разрешён --fallback (см. overloadSwitch).
 				for (let tries = 0; ; tries++) {
 					try {
 						answers = await ask();
 						break;
 					} catch (error) {
-						if (tries >= 3 || !overloadSwitch('analyze', error, model)) {
+						if (tries >= MODELS.length || !overloadSwitch('analyze', error, model)) {
 							throw error;
 						}
 
