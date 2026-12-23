@@ -179,6 +179,11 @@ export function packContent(row) {
 			to: row.audience_to ?? null,
 			male: row.audience_male ?? null,
 		},
+		// Доля мемных вопросов (0..1) из таблицы pack_memes (шаг М6).
+		// null — пак ещё не оценивали на мемность: нейтрально (0 поправки)
+		memeShare: row.meme_share !== null && row.meme_share !== undefined && Number.isFinite(Number(row.meme_share))
+			? Math.round(Math.max(0, Math.min(1, Number(row.meme_share))) * 1000) / 1000
+			: null,
 	};
 }
 
@@ -439,7 +444,42 @@ const WEIGHT = {
 	 */
 	sameAudience: 2,
 	farAudience: -3,
+	/** Мемность (pack_memes, шаг М6): мемные солянки тянутся к мемным, а не к строгим эрудит-пакам. */
+	memeMatch: 2.5,
+	memeHint: 0.8,
+	memeMismatch: -2,
 };
+
+/**
+ * Поправка похожести по мемности двух паков (0..1 из pack_memes).
+ * Общая чистая логика для v1 (src/content.js) и v2 (src/similar-v2.js):
+ *   — оба >= 0.25 («Мемный») → положительный бонус пропорционально min(mA, mB) / 0.50;
+ *   — оба >= 0.15 («с мемами») → мягкий бонус;
+ *   — сильный разрыв (один >= 0.30, другой < 0.08) → штраф;
+ *   — у любого null (ещё не оценён) → null (нейтрально).
+ */
+export function memeAffinity(mine, theirs, { match, hint, mismatch }) {
+	if (mine === null || mine === undefined || theirs === null || theirs === undefined) {
+		return null;
+	}
+
+	if (mine >= 0.25 && theirs >= 0.25) {
+		const common = Math.min(mine, theirs);
+		const value = Math.round(match * Math.min(1, common / 0.5) * 100) / 100;
+		return value > 0 ? { key: 'meme', value, count: Math.round(common * 100) } : null;
+	}
+
+	if (mine >= 0.15 && theirs >= 0.15) {
+		const common = Math.min(mine, theirs);
+		return hint > 0 ? { key: 'meme', value: hint, count: Math.round(common * 100) } : null;
+	}
+
+	if ((mine >= 0.3 && theirs < 0.08) || (theirs >= 0.3 && mine < 0.08)) {
+		return mismatch !== 0 ? { key: 'memeMismatch', value: mismatch } : null;
+	}
+
+	return null;
+}
 
 /** Где проходят границы «та же компания» и «совсем другая». */
 const AUDIENCE = {
@@ -546,6 +586,7 @@ export function contentOf(pack) {
 		// а не в наказаниях (см. weighQuality выше)
 		lang: nameKey(pack.lang) || null,
 		audience: pack.audience ?? null,
+		memeShare: pack.memeShare ?? null,
 	};
 }
 
@@ -661,6 +702,18 @@ function weigh(source, pack, from, add) {
 
 		score += value;
 		add('audience', value, crowd);
+	}
+
+	// Мемность (pack_memes, шаг М6)
+	const memeDelta = memeAffinity(source.memeShare, pack.memeShare, {
+		match: WEIGHT.memeMatch,
+		hint: WEIGHT.memeHint,
+		mismatch: WEIGHT.memeMismatch,
+	});
+
+	if (memeDelta) {
+		score += memeDelta.value;
+		add(memeDelta.key, memeDelta.value, memeDelta.count);
 	}
 
 	// И последнее — не про похожесть, а про то, стоит ли за это садиться:

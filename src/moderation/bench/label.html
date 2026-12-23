@@ -47,7 +47,7 @@
 		<button id="next"><kbd>→</kbd>Дальше</button>
 		<button id="todo"><kbd>N</kbd>К неразмеченной</button>
 	</div>
-	<p class="hint">Клавиша ставит ответ и ведёт дальше. Backspace — стереть ответ. Сомневаешься между двумя — ставь более тяжёлый: так же велено и модели.</p>
+	<p class="hint" id="hint">Клавиша ставит ответ и ведёт дальше. Backspace — стереть ответ. Сомневаешься между двумя — ставь более тяжёлый: так же велено и модели.</p>
 </aside>
 <script>
 let units = [], labels = {}, choices = [], at = 0;
@@ -128,8 +128,10 @@ $('todo').onclick = toFirstUnlabelled;
 
 fetch('/api/state').then(response => response.json()).then(state => {
 	({ units, labels, choices } = state);
+	if (state.title) document.title = state.title;
+	if (state.hint) $('hint').textContent = state.hint;
 	if (units.length === 0) {
-		document.querySelector('main').innerHTML = '<p class="done">Набор пуст: сначала node scripts/moderation-bench.js collect</p>';
+		document.querySelector('main').innerHTML = '<p class="done">' + (state.emptyHint || 'Набор пуст: сначала node scripts/moderation-bench.js collect') + '</p>';
 		return;
 	}
 	choices.forEach((choice, index) => {

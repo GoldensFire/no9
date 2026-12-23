@@ -15,9 +15,14 @@ import { config } from '../../config.js';
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
-/** Пределы бесплатного ключа у Flash-Lite (FAMILIES в src/models.js). */
-const RPM = 15;
-const TPM = 250_000 * 0.8;
+/** Пределы бесплатного ключа по модели (сняты из AI Studio 16.12.2026). */
+function limitsFor(model) {
+	if (model.startsWith('gemma-4')) {
+		return { rpm: 30, tpm: 15_000 * 0.82 };
+	}
+
+	return { rpm: 15, tpm: 250_000 * 0.82 };
+}
 
 /** Очередь у каждой модели своя: две модели идут разом и друг друга не ждут. */
 const lanes = new Map();
@@ -34,6 +39,7 @@ export const requestsMade = model => lane(model).requests;
 
 async function takeTurn(model, tokens) {
 	const state = lane(model);
+	const { rpm, tpm } = limitsFor(model);
 
 	for (;;) {
 		const now = Date.now();
@@ -42,7 +48,7 @@ async function takeTurn(model, tokens) {
 		const spent = state.log.reduce((sum, entry) => sum + entry.tokens, 0);
 		const wait = Math.max(
 			state.nextAt - now,
-			spent + tokens > TPM && state.log.length > 0 ? state.log[0].at + 60_500 - now : 0,
+			spent + tokens > tpm && state.log.length > 0 ? state.log[0].at + 60_500 - now : 0,
 		);
 
 		if (wait <= 0) {
@@ -52,7 +58,7 @@ async function takeTurn(model, tokens) {
 		await sleep(wait);
 	}
 
-	state.nextAt = Date.now() + Math.ceil(60_000 / RPM) + 200;
+	state.nextAt = Date.now() + Math.ceil(60_000 / rpm) + 200;
 	state.requests++;
 
 	const entry = { at: Date.now(), tokens };
@@ -85,17 +91,30 @@ export async function askImages(model, parts, { schema, resolution, tokens }) {
 		return { quota: true, error: state.dead, ms: 0 };
 	}
 
+	const isGemma = model.startsWith('gemma-');
 	const body = JSON.stringify({
 		contents: [{ role: 'user', parts }],
-		safetySettings: SAFETY_OFF,
+		...(isGemma ? {} : { safetySettings: SAFETY_OFF }),
 		generationConfig: {
 			temperature: 0,
 			responseMimeType: 'application/json',
 			responseSchema: schema,
-			thinkingConfig: { thinkingLevel: 'low' },
-			...(resolution === 'default' ? {} : { mediaResolution: `MEDIA_RESOLUTION_${resolution.toUpperCase()}` }),
+			...(isGemma ? {} : { thinkingConfig: { thinkingLevel: 'low' } }),
+			...(isGemma || resolution === 'default' ? {} : { mediaResolution: `MEDIA_RESOLUTION_${resolution.toUpperCase()}` }),
 		},
 	});
+
+	const targetUrl = `${config.geminiEndpoint}/models/${model}:generateContent`;
+	const requestUrl = config.geminiProxyUrl
+		? `${config.geminiProxyUrl}?url=${encodeURIComponent(targetUrl)}`
+		: targetUrl;
+	const headers = {
+		'Content-Type': 'application/json',
+		'x-goog-api-key': config.geminiModKey,
+		...(config.geminiProxyUrl && config.geminiProxySecret
+			? { 'X-Relay-Secret': config.geminiProxySecret }
+			: null),
+	};
 
 	for (let attempt = 1; ; attempt++) {
 		const slot = await takeTurn(model, tokens);
@@ -104,10 +123,11 @@ export async function askImages(model, parts, { schema, resolution, tokens }) {
 		let data;
 
 		try {
-			response = await fetch(`${config.geminiEndpoint}/models/${model}:generateContent`, {
+			response = await fetch(requestUrl, {
 				method: 'POST',
-				headers: { 'Content-Type': 'application/json', 'x-goog-api-key': config.geminiModKey },
+				headers,
 				body,
+				signal: AbortSignal.timeout(60_000),
 			});
 			data = await response.json();
 		} catch (error) {
@@ -137,8 +157,8 @@ export async function askImages(model, parts, { schema, resolution, tokens }) {
 		}
 
 		if (!response.ok) {
-			if (response.status >= 500 && attempt < 3) {
-				await sleep(4000 * attempt);
+			if (response.status >= 500 && attempt < 5) {
+				await sleep(Math.min(30_000, 5000 * attempt));
 				continue;
 			}
 

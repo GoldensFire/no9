@@ -263,6 +263,67 @@ CREATE TABLE IF NOT EXISTS pack_embeddings (
 	updated_at INTEGER NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS pack_moderation (
+	pack_key TEXT PRIMARY KEY,
+	state TEXT NOT NULL,
+	level TEXT NOT NULL DEFAULT 'clean',
+	algo_ver INTEGER NOT NULL,
+	content_key TEXT,
+	checked_at INTEGER NOT NULL,
+	files_total INTEGER NOT NULL DEFAULT 0,
+	files_checked INTEGER NOT NULL DEFAULT 0,
+	files_unread INTEGER NOT NULL DEFAULT 0,
+	summary TEXT,
+	manual_state TEXT,
+	manual_by INTEGER,
+	manual_at INTEGER,
+	manual_note TEXT,
+	manual_content_key TEXT
+);
+
+CREATE INDEX IF NOT EXISTS ix_pack_mod_state ON pack_moderation (state, checked_at);
+
+CREATE TABLE IF NOT EXISTS pack_findings (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	pack_key TEXT NOT NULL,
+	round INTEGER NOT NULL,
+	theme INTEGER NOT NULL,
+	question INTEGER NOT NULL,
+	side TEXT NOT NULL,
+	file TEXT NOT NULL DEFAULT '',
+	timecode INTEGER,
+	sha256 TEXT NOT NULL DEFAULT '',
+	level TEXT NOT NULL,
+	category TEXT NOT NULL,
+	status TEXT NOT NULL,
+	first_detector TEXT,
+	first_result TEXT,
+	confirm_detector TEXT,
+	confirm_result TEXT,
+	algo_ver INTEGER NOT NULL,
+	found_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_pack_findings_pack ON pack_findings (pack_key);
+
+CREATE TABLE IF NOT EXISTS pack_memes (
+	pack_key TEXT PRIMARY KEY,
+	text_share REAL,
+	media_share REAL,
+	total_share REAL NOT NULL DEFAULT 0,
+	meme_questions INTEGER NOT NULL DEFAULT 0,
+	total_questions INTEGER NOT NULL DEFAULT 0,
+	state TEXT NOT NULL DEFAULT 'plain',
+	algo_ver INTEGER NOT NULL,
+	content_key TEXT,
+	checked_at INTEGER NOT NULL,
+	manual_state TEXT,
+	manual_by INTEGER,
+	manual_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS ix_pack_memes_state ON pack_memes (state, total_share DESC);
+
 CREATE TABLE IF NOT EXISTS pack_prints (
 	package_id INTEGER PRIMARY KEY REFERENCES packages (id) ON DELETE CASCADE,
 	prints BLOB NOT NULL,

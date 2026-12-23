@@ -16,6 +16,8 @@ import { fileURLToPath } from 'node:url';
 import { CATEGORY_LEVEL } from '../prompt.js';
 import { disputed } from './score.js';
 import { loadLabels, loadUnits, saveLabels, unitsDir } from './store.js';
+import { disputedMeme } from '../meme-bench/score.js';
+import { loadMemeLabels, loadMemeUnits, memeUnitsDir, saveMemeLabels } from '../meme-bench/store.js';
 
 const page = path.join(path.dirname(fileURLToPath(import.meta.url)), 'label.html');
 
@@ -34,14 +36,25 @@ const CHOICES = [
 	{ key: '0', level: 'skip', category: 'none', title: 'Не разобрать / пропустить' },
 ].map(choice => ({ ...choice, level: choice.level === 'skip' ? 'skip' : (CATEGORY_LEVEL[choice.category] ?? choice.level) }));
 
+const MEME_CHOICES = [
+	{ key: '1', level: 'clean', category: 'plain', title: 'Обычное (не мем)' },
+	{ key: '2', level: 'prohibited', category: 'meme', title: 'Мем / фотошоп / шитпост / мем-эдит' },
+	{ key: '3', level: 'mature', category: 'borderline', title: 'Спорное / полумем' },
+	{ key: '0', level: 'skip', category: 'none', title: 'Не разобрать / пропустить' },
+];
+
 function send(response, status, body, type = 'application/json; charset=utf-8') {
 	response.writeHead(status, { 'Content-Type': type, 'Cache-Control': 'no-store' });
 	response.end(body);
 }
 
-export function serveLabels(port, { disputes = false } = {}) {
-	const labels = loadLabels();
-	const units = disputes ? disputed(loadUnits(), labels) : loadUnits();
+export function serveLabels(port, { disputes = false, meme = false } = {}) {
+	const choices = meme ? MEME_CHOICES : CHOICES;
+	const labels = meme ? loadMemeLabels() : loadLabels();
+	const allUnits = meme ? loadMemeUnits() : loadUnits();
+	const units = disputes ? (meme ? disputedMeme(allUnits, labels) : disputed(allUnits, labels)) : allUnits;
+	const imagesDir = meme ? memeUnitsDir : unitsDir;
+	const save = meme ? saveMemeLabels : saveLabels;
 	const byId = new Map(units.map(unit => [unit.id, unit]));
 
 	// Порядок показа — вперемешку по номеру, а не корзинами: сорок «18+» подряд
@@ -57,15 +70,22 @@ export function serveLabels(port, { disputes = false } = {}) {
 
 		if (request.method === 'GET' && url.pathname === '/api/state') {
 			return send(response, 200, JSON.stringify({
-				choices: CHOICES,
+				choices,
 				units: order.map(id => byId.get(id)),
 				labels,
+				...(meme
+					? {
+						title: 'Разметка эталона мемности',
+						hint: 'Клавиша ставит ответ и ведёт дальше. Backspace — стереть ответ. Чистый кадр аниме/фильма/игры без переделки — это «Обычное».',
+						emptyHint: 'Набор мемности пуст: сначала node scripts/moderation-bench.js collect --meme',
+					}
+					: null),
 			}));
 		}
 
 		if (request.method === 'GET' && url.pathname.startsWith('/unit/')) {
 			const id = url.pathname.slice(6).replace(/[^0-9a-f]/g, '');
-			const file = path.join(unitsDir, `${id}.jpg`);
+			const file = path.join(imagesDir, `${id}.jpg`);
 
 			return fs.existsSync(file)
 				? send(response, 200, fs.readFileSync(file), 'image/jpeg')
@@ -79,7 +99,7 @@ export function serveLabels(port, { disputes = false } = {}) {
 			request.on('end', () => {
 				try {
 					const { id, key } = JSON.parse(body);
-					const choice = CHOICES.find(item => item.key === key);
+					const choice = choices.find(item => item.key === key);
 
 					if (!byId.has(id) || (key !== null && !choice)) {
 						return send(response, 400, '{"error":"нет такой картинки или клавиши"}');
@@ -91,7 +111,7 @@ export function serveLabels(port, { disputes = false } = {}) {
 						labels[id] = { level: choice.level, category: choice.category, at: Date.now() };
 					}
 
-					saveLabels(labels);
+					save(labels);
 					send(response, 200, JSON.stringify({ done: Object.keys(labels).length }));
 				} catch (error) {
 					send(response, 400, JSON.stringify({ error: String(error.message) }));
@@ -105,8 +125,9 @@ export function serveLabels(port, { disputes = false } = {}) {
 	});
 
 	server.listen(port, '127.0.0.1', () => {
+		const kind = meme ? 'мемности' : '18+';
 		console.log(disputes
-			? `Спорные картинки эталона: http://localhost:${port} — ${units.length} штук.`
-			: `Разметка эталона: http://localhost:${port} — ${units.length} картинок, размечено ${Object.keys(labels).length}.`);
+			? `Спорные картинки эталона ${kind}: http://localhost:${port} — ${units.length} штук.`
+			: `Разметка эталона ${kind}: http://localhost:${port} — ${units.length} картинок, размечено ${Object.keys(labels).length}.`);
 	});
 }

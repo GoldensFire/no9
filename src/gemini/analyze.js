@@ -137,9 +137,9 @@ export async function analyzePack(pack) {
 			split: false,
 		};
 	} catch (error) {
-		// Отвечать нечем — ключ, модель или кончившиеся лимиты: второй заход
-		// получит ровно тот же отказ, только вдвое дороже
-		if (error.fatal === true || themes.length === 0) {
+		// Отвечать нечем — ключ, модель, кончившиеся лимиты или перегрузка: второй заход
+		// получит ровно тот же отказ, только вдвое дороже (и не даст overloadSwitch сменить модель)
+		if (error.fatal === true || error.overloaded === true || themes.length === 0) {
 			throw error;
 		}
 
@@ -255,9 +255,9 @@ export async function analyzePacks(packs) {
 	try {
 		({ value, queries } = await ask(`${PACKS_INSTRUCTION}\n\n${list.join('\n\n')}`, PACKS_SCHEMA, { search: true }));
 	} catch (error) {
-		// Отвечать нечем — ключ, модель или кончившиеся лимиты: половинки получат
+		// Отвечать нечем — ключ, модель, кончившиеся лимиты или перегрузка: половинки получат
 		// ровно тот же отказ, только вдвое дороже
-		if (error.fatal === true) {
+		if (error.fatal === true || error.overloaded === true) {
 			throw error;
 		}
 

@@ -145,3 +145,58 @@ export function mediaMap(buffer) {
 
 	return map;
 }
+
+/**
+ * Все вопросы пака с их текстом, ответом и названиями раунда/темы — включая
+ * чисто текстовые (без медиафайлов). Нужно текстовому шагу 1 (слова ненависти
+ * и риск тем в src/moderation/lexicon.js).
+ *
+ * @param {Buffer} buffer содержимое content.xml
+ */
+export function packQuestions(buffer) {
+	let xml = buffer.toString('utf8');
+
+	if (xml.charCodeAt(0) === 0xfeff) {
+		xml = xml.slice(1);
+	}
+
+	const logoMatch = /<package\b[^>]*\blogo="([^"]+)"/i.exec(xml.slice(0, 2000));
+	const logo = logoMatch ? decodeXml(logoMatch[1]).replace(/^@/, '').trim() : '';
+
+	const start = xml.indexOf('<rounds');
+	const body = start > 0 ? xml.slice(start) : xml;
+	const questions = [];
+
+	splitByTag(body, 'round').forEach((round, roundIndex) => {
+		let themeIndex = 0;
+
+		for (const theme of splitByTag(round.body, 'theme')) {
+			if (!keptTheme(theme)) {
+				continue;
+			}
+
+			splitByTag(theme.body, 'question').forEach((question, questionIndex) => {
+				const { question: asked, answer: shown } = sides(question.body);
+				const right = RIGHT_BLOCK.exec(question.body);
+				const front = pieces(asked);
+				const back = pieces(shown);
+
+				questions.push({
+					round: roundIndex,
+					roundName: round.attributes.name ?? `Раунд ${roundIndex + 1}`,
+					theme: themeIndex,
+					themeName: theme.attributes.name || `Тема ${themeIndex + 1}`,
+					question: questionIndex,
+					price: question.attributes.price ?? '',
+					text: [front.text, back.text].filter(Boolean).join(' '),
+					answer: right ? collectTexts(right[1], 'answer').join(' / ') : '',
+					mediaCount: front.files.length + back.files.length,
+				});
+			});
+
+			themeIndex++;
+		}
+	});
+
+	return { logo, questions };
+}

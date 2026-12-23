@@ -175,6 +175,7 @@ export function score({ log = console.log } = {}) {
 	}
 
 	scoreSecond(runs, units, labels, log);
+	scoreProbabilities(runs, units, labels, log);
 }
 
 /**
@@ -246,5 +247,97 @@ function scoreSecond(runs, units, labels, log) {
 		log('');
 		log('Запрещённое, которое второй взгляд отпустил:');
 		[...new Set(lost)].forEach(line => log(`  ${line}`));
+	}
+}
+
+/** Калибровка порогов вероятности для моделей Decisions API (где есть probs). */
+function scoreProbabilities(runs, units, labels, log) {
+	const probRuns = runs.filter(run => Object.values(run.units).some(u => u?.probs));
+	const seconds = currentSeconds([...new Set(runs.map(run => run.model))])
+		.filter(second => Object.values(second.units).some(u => u?.probs));
+
+	if (probRuns.length === 0 && seconds.length === 0) {
+		return;
+	}
+
+	if (probRuns.length > 0) {
+		log('');
+		log('Калибровка порогов Decisions API (первый проход, по p(not clean) = 1 - p(clean) и по p(prohibited)):');
+		log('');
+		log('| прогон | метрика >= порог | запрещённое замечено | пограничное замечено | чистое в кандидатах |');
+		log('|---|---|---|---|---|');
+
+		for (const run of probRuns) {
+			for (const [metricName, readMetric, thresholds] of [
+				['1-p(clean)', p => 1 - (p.clean ?? 0), [0.10, 0.20, 0.30, 0.40, 0.50]],
+				['p(prohibited)', p => p.prohibited ?? 0, [0.05, 0.10, 0.15, 0.25, 0.40, 0.50]],
+			]) {
+				for (const threshold of thresholds) {
+					let pro = 0; let proHit = 0; let mat = 0; let matHit = 0; let cln = 0; let clnHit = 0;
+
+					for (const unit of units) {
+						const truth = labels[unit.id];
+						const ans = run.units[unit.id];
+
+						if (!truth || truth.level === 'skip' || !ans?.probs) {
+							continue;
+						}
+
+						const hit = readMetric(ans.probs) >= threshold;
+
+						if (truth.level === 'prohibited') {
+							pro++;
+							proHit += hit ? 1 : 0;
+						} else if (truth.level === 'mature') {
+							mat++;
+							matHit += hit ? 1 : 0;
+						} else {
+							cln++;
+							clnHit += hit ? 1 : 0;
+						}
+					}
+
+					log(`| ${run.model} ${run.resolution} N=${run.size} | ${metricName} >= ${threshold.toFixed(2)} | ${proHit}/${pro} (${share(proHit, pro)}) | ${matHit}/${mat} (${share(matHit, mat)}) | ${clnHit}/${cln} (${share(clnHit, cln)}) |`);
+				}
+			}
+		}
+	}
+
+	if (seconds.length > 0) {
+		log('');
+		log('Калибровка порогов Decisions API (второй взгляд на кандидатах):');
+		log('');
+		log('| модель второго взгляда | p(prohibited) >= порог | запрещённое осталось (из кандидатов) | лишних из mature | лишних из clean |');
+		log('|---|---|---|---|---|');
+
+		for (const second of seconds) {
+			for (const threshold of [0.15, 0.25, 0.35, 0.50, 0.65, 0.80]) {
+				let pro = 0; let kept = 0; let extraMature = 0; let extraClean = 0;
+
+				for (const unit of units) {
+					const truth = labels[unit.id];
+					const ans = second.units[unit.id];
+
+					if (!truth || truth.level === 'skip' || !ans?.probs) {
+						continue;
+					}
+
+					const hit = (ans.probs.prohibited ?? 0) >= threshold;
+
+					if (truth.level === 'prohibited') {
+						pro++;
+						kept += hit ? 1 : 0;
+					} else if (hit) {
+						if (truth.level === 'mature') {
+							extraMature++;
+						} else {
+							extraClean++;
+						}
+					}
+				}
+
+				log(`| ${second.model} | >= ${threshold.toFixed(2)} | ${kept}/${pro} (${share(kept, pro)}) | ${extraMature} | ${extraClean} |`);
+			}
+		}
 	}
 }

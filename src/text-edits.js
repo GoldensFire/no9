@@ -36,7 +36,9 @@ export function missingPlaceholders(oldText, newText) {
  */
 export function normalizeTextEditInput(input) {
 	const oldText = String(input?.oldText ?? '').replace(/\r\n?/g, '\n');
-	const newText = String(input?.newText ?? '').replace(/\r\n?/g, '\n');
+	const rawNew = String(input?.newText ?? '').replace(/\r\n?/g, '\n');
+	const allowEmpty = input?.allowEmpty === true;
+	const newText = allowEmpty && !rawNew.trim() ? '' : rawNew;
 	const file = input?.file ? String(input.file).trim().replace(/\\/g, '/') : '';
 	const force = input?.force === true;
 
@@ -44,7 +46,7 @@ export function normalizeTextEditInput(input) {
 		throw new Error('Исходная надпись не может быть пустой');
 	}
 
-	if (!newText.trim()) {
+	if (!allowEmpty && !newText.trim()) {
 		throw new Error('Новая надпись не может быть пустой');
 	}
 
@@ -56,7 +58,7 @@ export function normalizeTextEditInput(input) {
 		throw new Error('Новая надпись совпадает с текущей');
 	}
 
-	if (!force) {
+	if (!force && newText !== '') {
 		const lost = missingPlaceholders(oldText, newText);
 
 		if (lost.length > 0) {
@@ -100,7 +102,7 @@ export function parseTextOverrides(raw) {
 		}
 
 		if (typeof entry === 'string') {
-			if (entry && entry !== key) {
+			if (entry !== key) {
 				result[key] = { newText: entry, file: '', updatedAt: 0 };
 			}
 
@@ -111,9 +113,13 @@ export function parseTextOverrides(raw) {
 			continue;
 		}
 
-		const newText = String(entry.newText ?? '');
+		if (typeof entry.newText !== 'string') {
+			continue;
+		}
 
-		if (!newText || newText === key) {
+		const newText = entry.newText;
+
+		if (newText === key) {
 			continue;
 		}
 
@@ -132,7 +138,7 @@ export function overridesToMap(records) {
 	const map = {};
 
 	for (const [key, entry] of Object.entries(records ?? {})) {
-		if (entry?.newText && entry.newText !== key) {
+		if (typeof entry?.newText === 'string' && entry.newText !== key) {
 			map[key] = entry.newText;
 		}
 	}

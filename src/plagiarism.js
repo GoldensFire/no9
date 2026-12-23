@@ -537,7 +537,7 @@ export function contentSince(row) {
  * появился, и назначать его источником — значит выдумывать. Такой пак остаётся
  * в базе обычным паком, просто донором ни для кого не становится.
  */
-function earlier(a, b) {
+export function earlier(a, b) {
 	// Пак с иммунитетом считается истинно оригинальным и всегда старше любого
 	// обычного пака — независимо от даты перезаливки файла
 	if (a.immune !== b.immune) {
@@ -587,7 +587,7 @@ function earlier(a, b) {
  * ради чего дата файла заведена, остаётся на месте. Меняется одно: кого
  * по находке из окна можно объявить вором (см. reviewPlagiarism).
  */
-function inTheDark(donor, entry) {
+export function inTheDark(donor, entry) {
 	return entry.since !== null && entry.since < entry.ts
 		&& donor.ts !== null && donor.ts >= entry.since;
 }
@@ -625,7 +625,7 @@ function setsIntersect(a, b) {
 	return false;
 }
 
-function samePerson(a, b) {
+export function samePerson(a, b) {
 	if (
 		(a.url !== '' && a.url === b.url)
 		|| (a.canonKey !== '' && a.canonKey === b.canonKey)
@@ -671,12 +671,11 @@ function hasAnyKey(linkedKeys, entry) {
 }
 
 /**
- * Пак в том виде, в каком его читает разбор: только то, по чему выносится
- * приговор, и ничего больше. Свёртка отпечатков здесь уже разложена и дальше
- * не держится.
+ * Метаданные пака для правил старшинства и авторства (`earlier`, `samePerson`,
+ * `inTheDark`) — без разбора двоичной свёртки отпечатков. Переиспользуется
+ * и точным антиплагиатом (`toEntry`), и аудитом М5 (`media_fingerprints`, эмбеддинги).
  */
-function toEntry(row, vkToSteam = null, immuneIds = null, steamAuthorLinks = null) {
-	const { byPrint, themeSizes, weights } = decodeForReview(row.prints, row.prints_version ?? 1);
+export function toPackMeta(row, vkToSteam = null, immuneIds = null, steamAuthorLinks = null) {
 	const url = (row.vk_author_url ?? '').trim();
 	const steamCreators = new Set(
 		String(row.steam_creators ?? '')
@@ -728,6 +727,18 @@ function toEntry(row, vkToSteam = null, immuneIds = null, steamAuthorLinks = nul
 		steamCreators,
 		linkedSteam: url && vkToSteam ? (vkToSteam.get(url) ?? null) : null,
 		linkedAuthorKeys,
+	};
+}
+
+/**
+ * Пак в том виде, в каком его читает разбор: только то, по чему выносится
+ * приговор, и ничего больше. Свёртка отпечатков здесь уже разложена и дальше
+ * не держится.
+ */
+function toEntry(row, vkToSteam = null, immuneIds = null, steamAuthorLinks = null) {
+	const { byPrint, themeSizes, weights } = decodeForReview(row.prints, row.prints_version ?? 1);
+	return {
+		...toPackMeta(row, vkToSteam, immuneIds, steamAuthorLinks),
 		questions: byPrint,
 		themeSizes,
 		weights,

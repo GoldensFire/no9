@@ -1,4 +1,8 @@
-# Записи «Своей игры» на YouTube: каждый день в 15:15 по Ханою (08:15 UTC).
+# Записи «Своей игры» на YouTube: раз в день, по умолчанию в 08:15 UTC.
+#
+# Время запуска задаётся в /admin → «Сервер» → GitHub Actions; запускает
+# workflow сам VPS через workflow_dispatch (scripts/vps/github-schedule.js).
+# Своего schedule: здесь нет нарочно — иначе были бы двойные запуски.
 #
 # Что происходит: ищутся свежие ролики SIGame (поиск + известные каналы +
 # раз в неделю мост socialMedias с Twitch-стримеров); раз в неделю проверяется
@@ -16,9 +20,6 @@
 name: Записи YouTube
 
 on:
-  schedule:
-    - cron: '15 8 * * *'
-
   workflow_dispatch:
     inputs:
       videos:

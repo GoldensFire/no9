@@ -12,8 +12,11 @@
 
 import fs from 'node:fs';
 import { RUBRIC_VERSION, SINGLE_SCHEMA, singleParts } from '../prompt.js';
+import { askDecisionsSingle, decisionRequestsMade, isDecisionModel } from './decisions.js';
 import { askImages, requestsMade } from './gemini.js';
 import { listRuns, loadRun, loadSecond, loadUnits, secondDir, secondFile, unitJpeg, writeJson } from './store.js';
+
+const madeBy = model => (isDecisionModel(model) ? decisionRequestsMade(model) : requestsMade(model));
 
 /** Сказал ли первый проход «запрещено»: уровень или блокировка фильтром. */
 export const saysProhibited = answer => Boolean(answer) && (Boolean(answer.blocked) || answer.level === 'prohibited');
@@ -38,16 +41,18 @@ async function secondModel(model, todo, budget, log) {
 	log(`${model}: кандидатов ${todo.length}, спросить ${left.length}`);
 
 	for (const unit of left) {
-		if (requestsMade(model) >= budget) {
+		if (madeBy(model) >= budget) {
 			log(`${model}: кончился запас запросов (${budget})`);
 			break;
 		}
 
-		const result = await askImages(model, singleParts({ jpeg: unitJpeg(unit) }, unit), {
-			schema: SINGLE_SCHEMA,
-			resolution: 'default',
-			tokens: 1075 + 2500,
-		});
+		const result = isDecisionModel(model)
+			? await askDecisionsSingle(model, { jpeg: unitJpeg(unit) }, unit, { resolution: 'default', tokens: 3200 })
+			: await askImages(model, singleParts({ jpeg: unitJpeg(unit) }, unit), {
+				schema: SINGLE_SCHEMA,
+				resolution: 'default',
+				tokens: 1075 + 2500,
+			});
 
 		run.requests.push({
 			ms: result.ms,
@@ -67,7 +72,13 @@ async function secondModel(model, todo, budget, log) {
 			? { blocked: result.blocked }
 			: result.error
 				? { error: result.error }
-				: { level: result.value.level, category: result.value.category, confidence: result.value.confidence, reason: result.value.reason ?? '' };
+				: {
+					level: result.value.level,
+					category: result.value.category,
+					confidence: result.value.confidence,
+					...(result.value.probs ? { probs: result.value.probs } : null),
+					reason: result.value.reason ?? '',
+				};
 
 		writeJson(secondFile(model), run);
 	}

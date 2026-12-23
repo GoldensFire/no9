@@ -145,6 +145,9 @@ cf/src/library/   то же, что src/server/, но поверх D1: filters, 
                   friends (кто с кем знаком и во что эти люди играли),
                   preferences (настройки посетителя: приватность списков),
                   notifications (колокольчик в шапке),
+                  memes (мемность паков из таблицы pack_memes и SQL-условия отбора),
+                  adult (модерация 18+: приговор, очередь REVIEW, ручные решения, adult_public),
+                  adult-evidence (чтение улик из ZIP по Range + DecompressionStream без сохранения),
                   status (идут ли технические работы)
 
 web/common.js     мелочи; topbar.js — шапка; local-marks.js — отметки без входа,
@@ -154,7 +157,8 @@ web/maintenance.js    плашка «идут технические работ�
 web/notifications.js  колокольчик: значок с числом и список под ним
 web/card.js       сборка карточки; facets, blacklist, card-parts, card-shares,
                   card-badges, card-shot, card-buttons, card-friends
-                  (аватарки друзей, игравших в пак) — её куски
+                  (аватарки друзей, игравших в пак), card-adult (панель 18+
+                  и просмотр улик в связке cards-admin.js) — её куски
 web/purge-panel.js    окно «снять пак с публикации»: причина ярлыками вместо
                   окон браузера. Открывают его и карточка, и раздел /admin
 web/comments.js   разговор под паком: кнопка на карточке, окно поверх выдачи,
@@ -163,7 +167,8 @@ web/pack-similar.js   колонка похожих паков на страни
 web/author-head.js    числа под заголовком страницы автора
 web/friends.js    страница /friends: поиск по нику Discord и три списка
 web/user.js       публичная страница посетителя: /user?id=…
-web/admin.js      раздел /admin: комментарии, наказания, снятые паки
+web/admin.js      раздел /admin: комментарии, наказания, снятые паки;
+                  admin-adult.js — вкладка 18+ (очередь REVIEW, улики, решения)
 
 web/terms.html    правовые страницы: соглашение, конфиденциальность, правила
 web/privacy.html  комментариев, авторские права. Своих скриптов у них нет;

@@ -50,7 +50,13 @@ export async function pullTextEdits() {
 	for (const [oldText, entry] of entries) {
 		try {
 			const res = applyCodeEdit(
-				{ oldText, newText: entry.newText, file: entry.file || '', force: true },
+				{
+					oldText,
+					newText: entry.newText,
+					file: entry.file || '',
+					force: true,
+					allowEmpty: entry.newText === '',
+				},
 				{ root, recordUndo: false },
 			);
 			applied++;

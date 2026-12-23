@@ -54,7 +54,7 @@ export const INLINE_SCRIPT_HASHES = [
 	'sha256-AdQeLZoJQp0rlkEc96UaJv9NKEypo5BHhvKXbMZrN18=',
 	// initTopbar() — на страницах без своего скрипта, из-под DOMContentLoaded:
 	// связки едут с defer и на месте своего тега уже не выполняются
-	'sha256-f2OgeMTCDtY6nkOEIPk9pxFOcM7qYHqi5TyxeAOokaQ=',
+	'sha256-ZUHVyGR+wACXiNCxgfa0Mnw1bk074QdlqbsoKFI1KMI=',
 	// Счётчик Яндекс.Метрики
 	'sha256-bI489q0eurIMH4NrGWTz2xuNDsc5S/pTQNqu38P3F7c=',
 	// Правила подгрузки страницы пака по нажатию на ссылку — <script

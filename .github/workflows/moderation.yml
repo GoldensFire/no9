@@ -1,0 +1,153 @@
+# Модерация паков 18+, визуальная мемность и локальные медиа-отпечатки (этап 4).
+#
+# Запускается раз в сутки после ночного обхода базы (ночной обход стартует в 20:50 UTC
+# на VPS и завершается к ~00:30 UTC; здесь расписание 01:00 UTC + ручной запуск).
+# Своя группа concurrency `moderation`: никогда не блокирует и не ждёт остальные задачи.
+#
+# Кэш вердиктов (`data/moderation.db`) ездит отдельным приложением релиза `moderation-state`
+# (вне группы `firepacks-state`). Итоговые таблицы (`pack_moderation`, `pack_findings`,
+# `pack_memes`) заливаются на VPS через `VPS_URL` / `VPS_INTERNAL_TOKEN` по ходу работы.
+#
+# Ключи: GEMINI_MOD_KEY (отдельный проект Google под 18+), GEMINI_API_KEY (опционально
+# под чистые мемы), GEMINI_PROXY_URL / GEMINI_PROXY_SECRET (если нужен relay),
+# VPS_URL / VPS_INTERNAL_TOKEN, VK_TOKEN (для освежения ссылок ВК), STEAM_REFRESH_TOKEN.
+
+name: Модерация 18+
+
+on:
+  # 01:00 UTC (04:00 МСК / 08:00 по Ханою) — сразу после ночного обхода базы (20:50 UTC)
+  schedule:
+    - cron: '0 1 * * *'
+
+  workflow_dispatch:
+    inputs:
+      packs:
+        description: 'Номера паков через запятую. Пусто — по очереди архива.'
+        required: false
+        default: ''
+      limit:
+        description: 'Максимум паков за запуск. Пусто — до лимита времени/квот.'
+        required: false
+        default: ''
+      minutes:
+        description: 'Потолок времени в минутах. Пусто — 210.'
+        required: false
+        default: ''
+      dry:
+        description: 'Без записи на VPS/D1 (только локальный прогон)'
+        type: boolean
+        default: false
+      force:
+        description: 'Пересчитать выбранные паки (из кэша вердиктов)'
+        type: boolean
+        default: false
+      no_memes:
+        description: 'Пропустить оценку мемности'
+        type: boolean
+        default: false
+
+concurrency:
+  group: moderation
+  cancel-in-progress: false
+
+jobs:
+  moderation:
+    runs-on: ubuntu-latest
+    timeout-minutes: 260
+
+    permissions:
+      contents: write
+
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          ref: ${{ github.event.repository.default_branch }}
+
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '24'
+          cache: npm
+
+      - name: Поставить ffmpeg и zstd
+        timeout-minutes: 10
+        env:
+          DEBIAN_FRONTEND: noninteractive
+        run: |
+          sudo -E apt-get -o DPkg::Lock::Timeout=120 update -qq
+          sudo -E apt-get -o DPkg::Lock::Timeout=120 install -y --no-install-recommends ffmpeg zstd
+
+      - run: npm ci
+
+      - name: Забрать moderation.db с полки moderation-state
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          mkdir -p data
+          if gh release download moderation-state -p 'moderation.db.zst' -D "$RUNNER_TEMP" --clobber 2>/dev/null; then
+            zstd -d -f "$RUNNER_TEMP/moderation.db.zst" -o data/moderation.db
+            echo "Загружена moderation.db ($(du -h data/moderation.db | cut -f1))"
+          else
+            echo "Релиз moderation-state ещё пуст — начинаем с новой data/moderation.db"
+          fi
+
+      - name: Забрать копию базы паков (read-only)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if [ ! -f data/sibase.db ]; then
+            node --no-warnings scripts/state.js pull || echo "::warning::Не удалось скачать sibase.db с полки"
+          fi
+
+      - name: Модерация 18+ и мемов
+        env:
+          GEMINI_MOD_KEY: ${{ secrets.GEMINI_MOD_KEY }}
+          GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+          GEMINI_PROXY_URL: ${{ secrets.GEMINI_PROXY_URL }}
+          GEMINI_PROXY_SECRET: ${{ secrets.GEMINI_PROXY_SECRET }}
+          VK_TOKEN: ${{ secrets.VK_TOKEN }}
+          STEAM_REFRESH_TOKEN: ${{ secrets.STEAM_REFRESH_TOKEN }}
+          VPS_URL: ${{ secrets.VPS_URL }}
+          VPS_INTERNAL_TOKEN: ${{ secrets.VPS_INTERNAL_TOKEN }}
+          PACKS: ${{ inputs.packs }}
+          LIMIT: ${{ inputs.limit }}
+          MINUTES: ${{ inputs.minutes }}
+          DRY: ${{ inputs.dry }}
+          FORCE: ${{ inputs.force }}
+          NO_MEMES: ${{ inputs.no_memes }}
+        run: |
+          minutes=$(printf '%s' "$MINUTES" | tr -cd '0-9')
+          args="--minutes=${minutes:-210} --report=$RUNNER_TEMP/moderation-report.json"
+          if [ -n "$PACKS" ]; then args="$args --packs=$(printf '%s' "$PACKS" | tr -cd '0-9,')"; fi
+          if [ -n "$LIMIT" ]; then args="$args --limit=$(printf '%s' "$LIMIT" | tr -cd '0-9')"; fi
+          if [ "$DRY" = "true" ]; then args="$args --dry"; fi
+          if [ "$FORCE" = "true" ]; then args="$args --force"; fi
+          if [ "$NO_MEMES" = "true" ]; then args="$args --no-memes"; fi
+          if { [ -z "$VPS_URL" ] || [ -z "$VPS_INTERNAL_TOKEN" ]; } && [ "$DRY" != "true" ]; then
+            echo "::warning::Нет VPS_URL/VPS_INTERNAL_TOKEN — прогон в --dry"
+            args="$args --dry"
+          fi
+          node --no-warnings scripts/moderation.js $args
+
+      - name: Выгрузить moderation.db обратно на полку moderation-state
+        if: always() && hashFiles('data/moderation.db') != ''
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          zstd -q -T0 -3 -f data/moderation.db -o "$RUNNER_TEMP/moderation.db.zst"
+          if ! gh release view moderation-state >/dev/null 2>&1; then
+            gh release create moderation-state "$RUNNER_TEMP/moderation.db.zst" \
+              --title "Moderation cache (moderation.db)" \
+              --notes "Автоматическая полка кэша вердиктов 18+, мемов и медиа-отпечатков." \
+              --prerelease
+          else
+            gh release upload moderation-state "$RUNNER_TEMP/moderation.db.zst" --clobber
+          fi
+
+      - name: Отчёт запуска
+        if: always()
+        uses: actions/upload-artifact@v7
+        with:
+          name: moderation-report
+          path: ${{ runner.temp }}/moderation-report.json
+          retention-days: 30
+          if-no-files-found: ignore

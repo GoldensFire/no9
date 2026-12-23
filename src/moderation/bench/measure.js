@@ -14,8 +14,11 @@
 
 import fs from 'node:fs';
 import { BATCH_SCHEMA, RUBRIC_VERSION, batchParts } from '../prompt.js';
+import { askDecisionsBatch, decisionRequestsMade, isDecisionModel } from './decisions.js';
 import { askImages, requestsMade } from './gemini.js';
 import { listRuns, loadRun, loadUnits, runFile, runsDir, unitJpeg, writeJson } from './store.js';
+
+const madeBy = model => (isDecisionModel(model) ? decisionRequestsMade(model) : requestsMade(model));
 
 /** Токенов на картинку — замер этапа 0 (nsfw-moderation.md, раздел 12). */
 const IMAGE_TOKENS = { low: 264, medium: 540, default: 1075 };
@@ -30,7 +33,7 @@ function ordered(units) {
  * поделить и спросить половины.
  */
 async function askBatch(model, batch, resolution, run, budget, depth = 0) {
-	if (requestsMade(model) >= budget) {
+	if (madeBy(model) >= budget) {
 		for (const unit of batch) {
 			run.units[unit.id] = { skipped: 'кончился запас запросов' };
 		}
@@ -39,11 +42,10 @@ async function askBatch(model, batch, resolution, run, budget, depth = 0) {
 	}
 
 	const images = batch.map(unit => ({ jpeg: unitJpeg(unit) }));
-	const result = await askImages(model, batchParts(images), {
-		schema: BATCH_SCHEMA,
-		resolution,
-		tokens: batch.length * IMAGE_TOKENS[resolution] + 2500,
-	});
+	const tokens = batch.length * IMAGE_TOKENS[resolution] + 2500;
+	const result = isDecisionModel(model)
+		? await askDecisionsBatch(model, images, { resolution, tokens })
+		: await askImages(model, batchParts(images), { schema: BATCH_SCHEMA, resolution, tokens });
 
 	run.requests.push({
 		n: batch.length,
@@ -86,7 +88,14 @@ async function askBatch(model, batch, resolution, run, budget, depth = 0) {
 		const row = rows.get(index + 1);
 
 		run.units[unit.id] = row
-			? { level: row.level, category: row.category, confidence: row.confidence, reason: row.reason ?? '', batch: batch.length }
+			? {
+				level: row.level,
+				category: row.category,
+				confidence: row.confidence,
+				...(row.probs ? { probs: row.probs } : null),
+				reason: row.reason ?? '',
+				batch: batch.length,
+			}
 			: { missing: true };
 	});
 
@@ -167,7 +176,7 @@ async function measureModel(model, units, sizes, resolutions, budget, log) {
 			for (const unit of alone) {
 				if (!await askBatch(model, [unit], resolution, run, budget)) {
 					writeJson(runFile(name), run);
-					log(`${name}: остановлен на одиночных — запросов ${requestsMade(model)} из ${budget}`);
+					log(`${name}: остановлен на одиночных — запросов ${madeBy(model)} из ${budget}`);
 					return;
 				}
 			}
@@ -186,7 +195,7 @@ async function measureModel(model, units, sizes, resolutions, budget, log) {
 				writeJson(runFile(name), run);
 
 				if (!alive) {
-					log(`${name}: остановлен на ${i} из ${todo.length} — запросов ${requestsMade(model)} из ${budget}`);
+					log(`${name}: остановлен на ${i} из ${todo.length} — запросов ${madeBy(model)} из ${budget}`);
 					return;
 				}
 			}

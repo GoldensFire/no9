@@ -1,4 +1,8 @@
-# Записи «Своей игры» на VK Видео (vkvideo.ru): каждый день в 16:30 по Ханою (09:30 UTC).
+# Записи «Своей игры» на VK Видео (vkvideo.ru): раз в день, по умолчанию в 09:30 UTC.
+#
+# Время запуска задаётся в /admin → «Сервер» → GitHub Actions; запускает
+# workflow сам VPS через workflow_dispatch (scripts/vps/github-schedule.js).
+# Своего schedule: здесь нет нарочно — иначе были бы двойные запуски.
 #
 # Что происходит: еженедельная проверка живости записей VK Видео в полосе,
 # еженедельный мост Twitch socialMedias → ext_channels, поиск через анонимный
@@ -11,9 +15,6 @@
 name: Записи VK Видео
 
 on:
-  schedule:
-    - cron: '30 9 * * *'
-
   workflow_dispatch:
     inputs:
       videos:
