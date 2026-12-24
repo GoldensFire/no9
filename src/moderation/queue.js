@@ -73,12 +73,30 @@ function firstPassVersionOf(modRow) {
  */
 export function isPackUpToDate(modRow, memeRow, {
 	needMemes = true,
+	memesOnly = false,
 	force = false,
 	fileTs = null,
 	recheck = 0,
 	recheckClean = false,
 } = {}) {
-	if (force || !modRow) {
+	if (force) {
+		return false;
+	}
+
+	if (memesOnly) {
+		if (!memeRow || Number(memeRow.algo_ver) < MEME_ALGO_VERSION || memeRow.media_share == null) {
+			return false;
+		}
+		if (Number(recheck) === 1) {
+			return false;
+		}
+		if (fileTs && memeRow.checked_at && Number(fileTs) > Number(memeRow.checked_at)) {
+			return false;
+		}
+		return true;
+	}
+
+	if (!modRow) {
 		return false;
 	}
 
@@ -128,6 +146,8 @@ export function selectModerationQueue(store, {
 	limit = 0,
 	force = false,
 	needMemes = true,
+	memesOnly = false,
+	order = 'default',
 	freshDays = MOD_CONFIG.freshDays,
 	recheckClean = false,
 } = {}) {
@@ -145,11 +165,14 @@ export function selectModerationQueue(store, {
 			}
 
 			const rows = db.prepare(`
-				SELECT id, copy_of, source_key, name, file_name, url, size, obscene,
-					vk_ts, file_ts, indexed_at, recheck, question_count, theme_count,
-					primary_topic, other_kinds, rounds
-				FROM packages
-				WHERE id IN (${cleanIds.map(() => '?').join(',')})
+				SELECT p.id, p.copy_of, p.source_key, p.name, p.file_name, p.url, p.size, p.obscene,
+					p.vk_ts, p.file_ts, p.indexed_at, p.recheck, p.question_count, p.theme_count,
+					p.primary_topic, p.other_kinds, p.rounds,
+					COALESCE(s.started_games * 1.0 / MAX(COALESCE(p.stats_twins, 1), 1), -1) AS popular_games,
+					COALESCE((SELECT MAX(ps.subscriptions) FROM pack_steam ps WHERE ps.target_package_id = p.id AND ps.state = 'ok'), 0) AS steam_subs
+				FROM packages p
+				LEFT JOIN stats s ON s.package_id = p.id
+				WHERE p.id IN (${cleanIds.map(() => '?').join(',')})
 			`).all(...cleanIds);
 
 			const byId = new Map(rows.map(r => [r.id, r]));
@@ -166,16 +189,20 @@ export function selectModerationQueue(store, {
 		}
 
 		const rows = db.prepare(`
-			SELECT id, copy_of, source_key, name, file_name, url, size, obscene,
-				vk_ts, file_ts, indexed_at, recheck, question_count, theme_count,
-				primary_topic, other_kinds, rounds
-			FROM packages
-			WHERE status = 'ok' AND copy_of IS NULL
-			ORDER BY id DESC
+			SELECT p.id, p.copy_of, p.source_key, p.name, p.file_name, p.url, p.size, p.obscene,
+				p.vk_ts, p.file_ts, p.indexed_at, p.recheck, p.question_count, p.theme_count,
+				p.primary_topic, p.other_kinds, p.rounds,
+				COALESCE(s.started_games * 1.0 / MAX(COALESCE(p.stats_twins, 1), 1), -1) AS popular_games,
+				COALESCE((SELECT MAX(ps.subscriptions) FROM pack_steam ps WHERE ps.target_package_id = p.id AND ps.state = 'ok'), 0) AS steam_subs
+			FROM packages p
+			LEFT JOIN stats s ON s.package_id = p.id
+			WHERE p.status = 'ok' AND p.copy_of IS NULL
+			ORDER BY p.id DESC
 		`).all();
 
 		const now = Date.now();
 		const freshCutoff = freshDays > 0 ? now - freshDays * 24 * 3600 * 1000 : Infinity;
+		const effectiveOrder = order === 'popular' || (memesOnly && order === 'default') ? 'popular' : 'default';
 		const queue = [];
 
 		for (const row of rows) {
@@ -184,12 +211,13 @@ export function selectModerationQueue(store, {
 			const meme = memeMap.get(key) ?? null;
 
 			// Зависший в checking меньше суток назад — не трогаем, может работать другой процесс
-			if (!force && mod?.state === 'checking' && now - Number(mod.checked_at || 0) < MOD_CONFIG.staleCheckingMs) {
+			if (!memesOnly && !force && mod?.state === 'checking' && now - Number(mod.checked_at || 0) < MOD_CONFIG.staleCheckingMs) {
 				continue;
 			}
 
 			if (isPackUpToDate(mod, meme, {
 				needMemes,
+				memesOnly,
 				force,
 				fileTs: row.file_ts,
 				recheck: row.recheck,
@@ -207,7 +235,7 @@ export function selectModerationQueue(store, {
 				),
 			);
 			const isAlgoRecheck = Boolean(mod && Number(mod.algo_ver) < ALGO_VERSION && mod.state !== 'clean');
-			const themeRisk = roundsMaxRisk(row.rounds);
+			const themeRisk = effectiveOrder === 'popular' ? 0 : roundsMaxRisk(row.rounds);
 			let priority = 1;
 			if (isFreshNew || isChanged) priority = 4;
 			else if (themeRisk >= 3 || isAlgoRecheck) priority = 3;
@@ -224,7 +252,13 @@ export function selectModerationQueue(store, {
 			});
 		}
 
-		queue.sort((a, b) => (b.priority - a.priority) || ((b.themeRisk || 0) - (a.themeRisk || 0)) || (b.id - a.id));
+		if (effectiveOrder === 'popular') {
+			queue.sort((a, b) => (Number(b.popular_games) - Number(a.popular_games))
+				|| (Number(b.steam_subs) - Number(a.steam_subs))
+				|| (b.id - a.id));
+		} else {
+			queue.sort((a, b) => (b.priority - a.priority) || ((b.themeRisk || 0) - (a.themeRisk || 0)) || (b.id - a.id));
+		}
 		return limit > 0 ? queue.slice(0, limit) : queue;
 	} finally {
 		db.close();

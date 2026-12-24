@@ -286,7 +286,7 @@ const TAIL = '--tail';
  * у них конечная, а стояли они в одном лишь забеге за свежим.
  */
 const REST_STEPS = 'parse,stats,topics,summary,logos,specials,prints,durations,formats,hyx,'
-	+ 'authors,copies,plagiarism,plagdetails,recalc,subicons';
+	+ 'authors,copies,plagiarism,commonq,plagdetails,recalc,subicons';
 
 fs.mkdirSync(logsPath, { recursive: true });
 
@@ -624,8 +624,9 @@ say(`База собрана за ${minutes()} мин.`);
 
 if (vpsLocal) {
 	// Прямой режим на VPS: единая SQLite уже обновлена на месте — досчитываем
-	// семантические эмбеддинги, обновляем pack_neighbors, оптимизируем планировщик
-	// и сбрасываем кэш сайта.
+	// текстовую мемность, семантические эмбеддинги, обновляем pack_neighbors,
+	// оптимизируем планировщик и сбрасываем кэш сайта.
+	const memesTextScript = path.join(root, 'scripts', 'memes-text.js');
 	const embeddingsScript = path.join(root, 'scripts', 'build-embeddings.js');
 	const neighborsScript = path.join(root, 'scripts', 'build-neighbors.js');
 	if (fs.existsSync(neighborsScript)) {
@@ -644,6 +645,15 @@ if (vpsLocal) {
 				// ignore
 			}
 			if (freshIds.length > 0) {
+				if (fs.existsSync(memesTextScript)) {
+					say(`Считаю текстовую мемность для ${freshIds.length} свежих паков…`);
+					await run(process.execPath, [
+						'--no-warnings', 'scripts/memes-text.js',
+						`--packs=${freshIds.join(',')}`,
+						'--key=main',
+						'--minutes=2',
+					]);
+				}
 				if (fs.existsSync(embeddingsScript)) {
 					say(`Считаю эмбеддинги для ${freshIds.length} свежих паков…`);
 					await run(process.execPath, [
@@ -662,6 +672,14 @@ if (vpsLocal) {
 				]);
 			}
 		} else {
+			if (fs.existsSync(memesTextScript)) {
+				say('Досчитываю текстовую мемность (до 15 мин, популярные первыми)…');
+				await run(process.execPath, [
+					'--no-warnings', 'scripts/memes-text.js',
+					'--key=main',
+					'--minutes=15',
+				]);
+			}
 			if (fs.existsSync(embeddingsScript)) {
 				say('Досчитываю семантические эмбеддинги (до 3000 паков за ночь)…');
 				await run(process.execPath, [

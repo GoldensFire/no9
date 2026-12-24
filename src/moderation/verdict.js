@@ -250,6 +250,8 @@ export function computePackMemes({
 	totalMediaQuestions = null,
 	mediaQuestions,
 	memeVerdicts,
+	audioCheckedQuestions = null,
+	audioMemeQuestions = null,
 	otherMemesShare = 0,
 	textShare = null,
 }) {
@@ -271,6 +273,19 @@ export function computePackMemes({
 
 		if (v.level === 'meme' || pMeme >= threshold) {
 			memeQuestionKeys.add(mq.qKey);
+		}
+	}
+
+	if (audioCheckedQuestions) {
+		for (const qKey of audioCheckedQuestions) {
+			checkedQuestions.add(qKey);
+		}
+	}
+
+	if (audioMemeQuestions) {
+		for (const qKey of audioMemeQuestions) {
+			checkedQuestions.add(qKey);
+			memeQuestionKeys.add(qKey);
 		}
 	}
 

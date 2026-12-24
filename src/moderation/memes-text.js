@@ -20,6 +20,7 @@ import { config } from '../config.js';
 import { jsonOrDefault, packKey } from '../keys.js';
 import { callDecisions, isDecisionDead } from '../gemini/decisions.js';
 import { keyTagOf } from '../gemini/transport.js';
+import { purgeVpsCache } from '../../scripts/deploy/d1.js';
 import { MOD_CONFIG } from './config.js';
 import { MEME_RUBRIC_VERSION, MEME_TEXT_RUBRIC } from './meme-prompt.js';
 import { otherMemesShareOf } from './queue.js';
@@ -257,10 +258,13 @@ function selectTextMemeQueue(store, { packIds = null, limit = 0, force = false }
 		}
 
 		const rows = db.prepare(`
-			SELECT id, copy_of, source_key, name, file_name, question_count, other_kinds, rounds
-			FROM packages
-			WHERE status = 'ok' AND copy_of IS NULL AND rounds IS NOT NULL AND rounds <> ''
-			ORDER BY id DESC
+			SELECT p.id, p.copy_of, p.source_key, p.name, p.file_name, p.question_count, p.other_kinds, p.rounds,
+				COALESCE(s.started_games * 1.0 / MAX(COALESCE(p.stats_twins, 1), 1), -1) AS popular_games,
+				COALESCE((SELECT MAX(ps.subscriptions) FROM pack_steam ps WHERE ps.target_package_id = p.id AND ps.state = 'ok'), 0) AS steam_subs
+			FROM packages p
+			LEFT JOIN stats s ON s.package_id = p.id
+			WHERE p.status = 'ok' AND p.copy_of IS NULL AND p.rounds IS NOT NULL AND p.rounds <> ''
+			ORDER BY popular_games DESC, steam_subs DESC, p.id DESC
 		`).all();
 
 		const queue = [];
@@ -509,6 +513,10 @@ export async function runMemesText(argv = process.argv.slice(2), log = console.l
 		}
 
 		await flushRemote();
+
+		if (!opts.dry && totals.processed > 0) {
+			await purgeVpsCache().catch(() => {});
+		}
 
 		const elapsed = ((Date.now() - started) / 1000).toFixed(1);
 		const avgTok = totals.requests > 0 ? Math.round(totals.tokens / totals.requests) : 0;

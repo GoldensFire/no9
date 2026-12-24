@@ -29,6 +29,8 @@ export const DETECTOR_VERSIONS = {
 	adultFlash: `r${RUBRIC_VERSION}`,
 	adultDecision: `r${RUBRIC_VERSION}`,
 	memeDecision: `m${MEME_RUBRIC_VERSION}`,
+	memeFlash: `mf${MEME_RUBRIC_VERSION}`,
+	memeAudio: `ma${MEME_RUBRIC_VERSION}`,
 	audioHate: 'a1',
 	textHate: 't1',
 };

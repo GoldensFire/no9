@@ -8,6 +8,8 @@
 //   node --no-warnings scripts/moderation.js --status
 //
 // Ключи: --packs=, --limit=, --minutes=, --fresh-days=N, --report=<file>,
+// --memes-only (приостановить 18+, все мощности на визуал+аудио мемы и отпечатки),
+// --order=popular|default (сортировка очереди по популярности),
 // --dry (без записи в D1/VPS), --sync-only (выгрузить локальную moderation.db
 // в БД сайта без новых запросов), --force (пересчитать пак из кэша вердиктов),
 // --no-memes, --no-audio, --stop-on-first, --status.

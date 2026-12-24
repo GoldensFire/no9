@@ -20,6 +20,8 @@ export const MOD_CONFIG = {
 	/** Сколько обычных единиц пака отдавать в decision-2, пока живы Flash-Lite (влезает в 1 минуту 50K TPM). */
 	decisionPerPackCap: 64,
 	memeBatchSize: 16,
+	/** Размер пачки для Flash-Lite в режиме массовой оценки мемности (низкое разрешение, 250K TPM). */
+	memeFlashBatchSize: 48,
 	/** Сколько файлов одновременно готовит ffmpeg при разборе архива. */
 	prepJobs: 6,
 	firstPassResolution: 'low',
@@ -59,6 +61,11 @@ export const MOD_CONFIG = {
 	audioMaxThemeSec: 300,
 	/** Потолок размера одного аудиоклипа для извлечения дорожки. */
 	audioSizeLimitBytes: 20 * 1024 * 1024,
+	/** Аудио-слой мемности: потолок одного клипа, темы, всего пака и числа тем на пак. */
+	audioMemeMaxClipSec: 15,
+	audioMemeMaxThemeSec: 90,
+	audioMemeMaxPackSec: 360,
+	audioMemeMaxThemesPerPack: 8,
 
 	// ————— очередь и повторы —————
 	/** Зависшая в checking строка старше 24 ч возвращается в очередь (раздел 7.3). */
@@ -95,5 +102,11 @@ export function flashPairForPack(packId) {
 export const ADULT_DECISION_DETECTOR = `${MOD_CONFIG.decisionModel}:adult`;
 export const ADULT_DECISION_SINGLE_DETECTOR = `${MOD_CONFIG.decisionModel}:second`;
 export const MEME_DECISION_DETECTOR = `${MOD_CONFIG.decisionModel}:meme`;
+export const MEME_FLASH_DETECTORS = MOD_CONFIG.flashModels.map(m => `${m}:meme`);
+export const MEME_AUDIO_DETECTOR = `${MOD_CONFIG.transcribeModel}:meme-audio`;
 export const AUDIO_HATE_DETECTOR = `${MOD_CONFIG.transcribeModel}:hate`;
 export const TEXT_HATE_DETECTOR = `${MOD_CONFIG.decisionModel}:text-hate`;
+
+/** Подходит ли строка media_verdicts.detector в качестве кэша визуальной мемности. */
+export const isMemeVisualDetector = detector =>
+	detector === MEME_DECISION_DETECTOR || MEME_FLASH_DETECTORS.includes(detector);

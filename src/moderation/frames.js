@@ -239,6 +239,7 @@ async function probeDuration(filePath) {
  */
 export async function stitchThemeAudio(clips, tempDir, {
 	maxTotalSec = MOD_CONFIG.audioMaxThemeSec,
+	maxClipSec = 0,
 } = {}) {
 	if (!Array.isArray(clips) || clips.length === 0) {
 		return null;
@@ -260,11 +261,14 @@ export async function stitchThemeAudio(clips, tempDir, {
 
 		for (let i = 0; i < clips.length && totalSec < maxTotalSec; i++) {
 			const clip = clips[i];
-			const src = path.join(work, `src_${i}${cleanExt(clip.file, '.bin')}`);
+			const src = clip.filePath || path.join(work, `src_${i}${cleanExt(clip.file, '.bin')}`);
 			const wav = path.join(work, `clip_${i}.wav`);
-			const remain = Math.max(5, Math.floor(maxTotalSec - totalSec));
+			const rawRemain = Math.max(3, Math.floor(maxTotalSec - totalSec));
+			const remain = maxClipSec > 0 ? Math.min(rawRemain, maxClipSec) : Math.max(5, rawRemain);
 
-			fs.writeFileSync(src, clip.buffer);
+			if (!clip.filePath) {
+				fs.writeFileSync(src, clip.buffer);
+			}
 
 			try {
 				await execFileAsync(FFMPEG, [

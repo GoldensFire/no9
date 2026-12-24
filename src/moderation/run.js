@@ -25,7 +25,7 @@ import { closeSteamSession } from '../steam/session.js';
 import { purgeVpsCache } from '../../scripts/deploy/d1.js';
 import {
 	ADULT_DECISION_DETECTOR, ADULT_DECISION_SINGLE_DETECTOR, MEME_DECISION_DETECTOR,
-	MOD_CONFIG, TEXT_HATE_DETECTOR, flashPairForPack,
+	MOD_CONFIG, TEXT_HATE_DETECTOR, flashPairForPack, isMemeVisualDetector,
 } from './config.js';
 import { ALGO_VERSION, DETECTOR_VERSIONS, FIRST_PASS_VERSION, MEME_ALGO_VERSION } from './version.js';
 import { scanPackText } from './lexicon.js';
@@ -38,6 +38,7 @@ import {
 	isMemeDecisionAvailable, memeApiKey,
 } from './detectors/decision.js';
 import { checkThemeAudioHate } from './detectors/audio-hate.js';
+import { processPackMemesOnly } from './memes-pack.js';
 import { computePackMemes, computePackVerdict, isFirstPassCandidate, resolveCandidate } from './verdict.js';
 import { openModerationStore } from './store.js';
 import { isPackUpToDate, selectModerationQueue } from './queue.js';
@@ -49,6 +50,8 @@ function parseArgs(argv) {
 		dry: false,
 		force: false,
 		noMemes: false,
+		memesOnly: false,
+		order: 'default',
 		noAudio: false,
 		stopOnFirst: false,
 		minutes: 0,
@@ -63,12 +66,15 @@ function parseArgs(argv) {
 		if (arg === '--dry') opts.dry = true;
 		else if (arg === '--force') opts.force = true;
 		else if (arg === '--no-memes') opts.noMemes = true;
+		else if (arg === '--memes-only') opts.memesOnly = true;
 		else if (arg === '--no-audio') opts.noAudio = true;
 		else if (arg === '--stop-on-first') opts.stopOnFirst = true;
 		else if (arg === '--status') opts.status = true;
 		else if (arg === '--sync-only') opts.syncOnly = true;
 		else if (arg === '--recheck-clean') opts.recheckClean = true;
-		else if (arg.startsWith('--packs=')) {
+		else if (arg.startsWith('--order=')) {
+			opts.order = arg.slice(8).trim().toLowerCase() || 'default';
+		} else if (arg.startsWith('--packs=')) {
 			opts.packIds = arg.slice(8).split(/[,\s]+/).map(Number).filter(n => Number.isFinite(n) && n > 0);
 		} else if (arg.startsWith('--limit=')) {
 			opts.limit = Math.max(0, Math.trunc(Number(arg.slice(8)) || 0));
@@ -160,9 +166,9 @@ function findCachedFlashSecond(rows) {
 	return rows.find(r => allowed.has(r.detector) && r.level !== 'error') ?? null;
 }
 
-/** Извлечь уже сохранённый вердикт мемности. */
+/** Извлечь уже сохранённый вердикт мемности (Decisions или Flash-Lite). */
 function findCachedMeme(rows) {
-	return rows.find(r => r.detector === MEME_DECISION_DETECTOR && r.level !== 'error') ?? null;
+	return rows.find(r => isMemeVisualDetector(r.detector) && r.level !== 'error') ?? null;
 }
 
 function rowToVerdict(row) {
@@ -1281,17 +1287,24 @@ export async function run(argv = process.argv.slice(2), log = console.log) {
 			return { synced };
 		}
 
-		if (!config.geminiModKey) {
-			throw new Error('нет ключа модерации: положите его в data/gemini-mod-key.txt или GEMINI_MOD_KEY');
+		if (opts.memesOnly) {
+			if (!config.geminiModKey && !config.geminiKey) {
+				throw new Error('нет ключа Gemini (GEMINI_MOD_KEY или GEMINI_API_KEY)');
+			}
+		} else {
+			if (!config.geminiModKey) {
+				throw new Error('нет ключа модерации: положите его в data/gemini-mod-key.txt или GEMINI_MOD_KEY');
+			}
+			enforceIndexingReserve(store, log);
 		}
-
-		enforceIndexingReserve(store, log);
 
 		const queue = selectModerationQueue(store, {
 			packIds: opts.packIds,
 			limit: opts.limit,
 			force: opts.force,
 			needMemes: !opts.noMemes,
+			memesOnly: opts.memesOnly,
+			order: opts.order,
 			freshDays: opts.freshDays,
 			recheckClean: opts.recheckClean,
 		});
@@ -1303,7 +1316,8 @@ export async function run(argv = process.argv.slice(2), log = console.log) {
 
 		const started = Date.now();
 		const deadline = opts.minutes > 0 ? started + opts.minutes * 60_000 : Infinity;
-		log(`[модерация] старт: ${queue.length} паков${opts.dry ? ' (--dry, без D1)' : ''}${opts.force ? ' (--force)' : ''}${opts.noMemes ? ' (--no-memes)' : ''}`);
+		const modeLabel = opts.memesOnly ? ` [только мемы + отпечатки, 18+ на паузе, порядок=${opts.order === 'default' ? 'popular' : opts.order}]` : '';
+		log(`[модерация] старт: ${queue.length} паков${modeLabel}${opts.dry ? ' (--dry, без D1)' : ''}${opts.force ? ' (--force)' : ''}${opts.noMemes ? ' (--no-memes)' : ''}`);
 
 		const totals = {
 			processed: 0,
@@ -1324,7 +1338,9 @@ export async function run(argv = process.argv.slice(2), log = console.log) {
 			}
 
 			try {
-				const res = await processPack(row, store, opts, log);
+				const res = opts.memesOnly
+					? await processPackMemesOnly(row, store, opts, log)
+					: await processPack(row, store, opts, log);
 				totals.requests += res.requests ?? 0;
 				totals.fingerprints += res.fingerprints ?? 0;
 				totals.candidates += res.candidatesCount ?? 0;
