@@ -157,6 +157,22 @@ export function selectModerationQueue(store, {
 		const modMap = store.allPackModerations();
 		const memeMap = store.allPackMemes();
 
+		// В GitHub Actions moderation.db живёт на своей полке отдельно от VPS,
+		// поэтому добираем уже готовые медиа-мемы из копии sibase.db, чтобы не
+		// прогонять по второму кругу то, что VPS уже посчитал.
+		try {
+			for (const m of db.prepare(
+				'SELECT pack_key, media_share, algo_ver, checked_at FROM pack_memes WHERE media_share IS NOT NULL',
+			).all()) {
+				const existing = memeMap.get(m.pack_key);
+				if (!existing || existing.media_share == null || Number(m.checked_at || 0) > Number(existing.checked_at || 0)) {
+					memeMap.set(m.pack_key, { ...(existing ?? {}), ...m });
+				}
+			}
+		} catch {
+			// Старая копия базы без таблицы pack_memes
+		}
+
 		if (Array.isArray(packIds) && packIds.length > 0) {
 			const cleanIds = [...new Set(packIds.map(n => Math.trunc(Number(n))).filter(n => Number.isFinite(n) && n > 0))];
 

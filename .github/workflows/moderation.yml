@@ -41,8 +41,12 @@ on:
         description: 'Пересчитать выбранные паки (из кэша вердиктов)'
         type: boolean
         default: false
+      adult:
+        description: 'Включить проверку 18+ (по умолчанию — только мемы)'
+        type: boolean
+        default: false
       no_memes:
-        description: 'Пропустить оценку мемности'
+        description: 'Пропустить оценку мемности (имеет смысл только вместе с adult)'
         type: boolean
         default: false
 
@@ -98,7 +102,7 @@ jobs:
             node --no-warnings scripts/state.js pull || echo "::warning::Не удалось скачать sibase.db с полки"
           fi
 
-      - name: Модерация 18+ и мемов
+      - name: Подсчёт мемности (визуал + аудио)
         env:
           GEMINI_MOD_KEY: ${{ secrets.GEMINI_MOD_KEY }}
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
@@ -113,15 +117,17 @@ jobs:
           MINUTES: ${{ inputs.minutes }}
           DRY: ${{ inputs.dry }}
           FORCE: ${{ inputs.force }}
+          ADULT: ${{ inputs.adult }}
           NO_MEMES: ${{ inputs.no_memes }}
         run: |
           minutes=$(printf '%s' "$MINUTES" | tr -cd '0-9')
           args="--minutes=${minutes:-210} --report=$RUNNER_TEMP/moderation-report.json"
+          if [ "$ADULT" != "true" ]; then args="$args --memes-only --order=popular"; fi
           if [ -n "$PACKS" ]; then args="$args --packs=$(printf '%s' "$PACKS" | tr -cd '0-9,')"; fi
           if [ -n "$LIMIT" ]; then args="$args --limit=$(printf '%s' "$LIMIT" | tr -cd '0-9')"; fi
           if [ "$DRY" = "true" ]; then args="$args --dry"; fi
           if [ "$FORCE" = "true" ]; then args="$args --force"; fi
-          if [ "$NO_MEMES" = "true" ]; then args="$args --no-memes"; fi
+          if [ "$ADULT" = "true" ] && [ "$NO_MEMES" = "true" ]; then args="$args --no-memes"; fi
           if { [ -z "$VPS_URL" ] || [ -z "$VPS_INTERNAL_TOKEN" ]; } && [ "$DRY" != "true" ]; then
             echo "::warning::Нет VPS_URL/VPS_INTERNAL_TOKEN — прогон в --dry"
             args="$args --dry"
