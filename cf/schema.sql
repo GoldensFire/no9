@@ -710,7 +710,8 @@ CREATE TABLE IF NOT EXISTS user_settings (
 	admin_mode INTEGER NOT NULL DEFAULT 1,
 	hide_support_btn INTEGER NOT NULL DEFAULT 0,
 	default_hide_played INTEGER NOT NULL DEFAULT 0,
-	default_show_steam INTEGER NOT NULL DEFAULT 0
+	default_show_steam INTEGER NOT NULL DEFAULT 0,
+	notify_achievements INTEGER NOT NULL DEFAULT 1
 );
 
 
@@ -1090,6 +1091,25 @@ CREATE TABLE IF NOT EXISTS achievement_rarity (
 	updated_at INTEGER NOT NULL,
 	PRIMARY KEY (role, ach_id)
 );
+
+-- Снимок открытых достижений пользователя: хранит дату первого открытия,
+-- максимальный достигнутый уровень (защита от повторных плашек при снятии отметки)
+-- и последний уровень, о котором пользователь уже получил Steam-плашку.
+CREATE TABLE IF NOT EXISTS user_achievements (
+	user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+	role TEXT NOT NULL,
+	ach_id TEXT NOT NULL,
+	level INTEGER NOT NULL,
+	max_level INTEGER NOT NULL,
+	notified_level INTEGER NOT NULL DEFAULT 0,
+	unlocked_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (user_id, role, ach_id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_user_ach_pending
+	ON user_achievements (user_id, notified_level, level)
+	WHERE level > notified_level;
 
 -- Известные каналы внешних площадок: из категории SIGame, поиска, live-поллера
 -- и моста из socialMedias Twitch-стримеров.

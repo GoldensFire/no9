@@ -136,7 +136,7 @@ export function subjectSlugFromPath(pathname) {
  * (см. landingCanonical в src/meta/landing.js).
  */
 export function splitLandingPage(pathname) {
-	const found = /^(\/(?:topic|subjects|author|tag|for|level)\/[a-z0-9-]+|\/new)\/(\d+)\/?$/.exec(pathname);
+	const found = /^(\/(?:topic|subjects|author|tag|for|level|collections)\/[a-z0-9-]+|\/new)\/(\d+)\/?$/.exec(pathname);
 
 	return found
 		? { path: found[1], page: parseInt(found[2], 10) }
@@ -224,6 +224,7 @@ export function tagSlugFromPath(pathname) {
  */
 export const levelPath = (key, page = 1) => (page > 1 ? `/level/${key}/${page}` : `/level/${key}`);
 export const kindPath = (key, page = 1) => (page > 1 ? `/for/${key}/${page}` : `/for/${key}`);
+export const collectionPath = (key, page = 1) => (page > 1 ? `/collections/${key}/${page}` : `/collections/${key}`);
 export const newPath = (page = 1) => (page > 1 ? `/new/${page}` : '/new');
 
 export function levelKeyFromPath(pathname) {
@@ -233,5 +234,10 @@ export function levelKeyFromPath(pathname) {
 
 export function kindKeyFromPath(pathname) {
 	const found = /^\/for\/([a-z]+)\/?$/.exec(pathname);
+	return found ? found[1] : null;
+}
+
+export function collectionKeyFromPath(pathname) {
+	const found = /^\/collections\/([a-z0-9-]+)\/?$/.exec(pathname);
 	return found ? found[1] : null;
 }
