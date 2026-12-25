@@ -17,7 +17,9 @@ import { config } from '../config.js';
 import { DEFAULT_EMBEDDING_DIM, EMBEDDING_MODEL } from '../gemini/embeddings.js';
 
 export const EMBEDDINGS_DB_PATH = process.env.EMBEDDINGS_DB_PATH
-	|| path.join(config.rootPath, 'data', 'embeddings.db');
+	|| (process.env.VPS_DB_PATH
+		? path.join(path.dirname(process.env.VPS_DB_PATH), 'embeddings.db')
+		: path.join(config.rootPath, 'data', 'embeddings.db'));
 
 const SCHEMA = `
 	CREATE TABLE IF NOT EXISTS pack_text_state (
