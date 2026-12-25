@@ -801,6 +801,7 @@ function questionParts(questionBody, mediaSizes) {
 		text: text.join(' '),
 		optionsText: optionTexts.join(' '),
 		media: media.join(' '),
+		mediaFiles: media,
 		answer: right ? collectTexts(right[1], 'answer').join(' ') : '',
 		// Сумма, а не список: вопросу с двумя файлами всё равно нужно одно число,
 		// а сумма расходится ровно тогда же, когда разошёлся бы любой из двух

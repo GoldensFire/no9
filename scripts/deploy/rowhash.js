@@ -60,6 +60,7 @@ export const SKIP = {
 	// Сверенный элемент Мастерской с неизменными данными наверх не едет:
 	// synced_at обновляется каждый проход, а views сайт не показывает
 	pack_steam: ['synced_at', 'views'],
+	pack_unplayable: ['checked_at'],
 };
 
 /**

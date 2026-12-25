@@ -168,6 +168,8 @@ function normalizeDataVideo(item) {
 	const length = parseIsoDuration(cd.duration);
 	const views = st.viewCount != null && Number.isFinite(Number(st.viewCount)) ? Number(st.viewCount) : null;
 	const ageRestricted = cd.contentRating?.ytRating === 'ytAgeRestricted';
+	const privacyStatus = String(status.privacyStatus || 'public');
+	const unlisted = privacyStatus === 'unlisted' || privacyStatus === 'private';
 	return {
 		id: String(item.id),
 		vodId: `yt:${item.id}`,
@@ -180,6 +182,8 @@ function normalizeDataVideo(item) {
 		views,
 		embeddable: status.embeddable !== false,
 		ageRestricted,
+		unlisted,
+		privacyStatus,
 		isLive,
 	};
 }
@@ -210,6 +214,7 @@ function normalizePlayerVideo(id, data) {
 	const views = rawViews != null && Number.isFinite(Number(rawViews)) ? Number(rawViews) : null;
 	const pubRaw = mf.publishDate || mf.uploadDate || '';
 	const publishedAt = pubRaw ? (Date.parse(pubRaw) || 0) : 0;
+	const unlisted = mf.isUnlisted === true;
 	return {
 		id: String(vd.videoId || id),
 		vodId: `yt:${vd.videoId || id}`,
@@ -222,6 +227,8 @@ function normalizePlayerVideo(id, data) {
 		views,
 		embeddable,
 		ageRestricted,
+		unlisted,
+		privacyStatus: unlisted ? 'unlisted' : 'public',
 		isLive,
 	};
 }

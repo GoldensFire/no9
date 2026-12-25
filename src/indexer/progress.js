@@ -177,6 +177,7 @@ export const TAGS = {
 	authors: 'авторы',
 	copies: 'копии',
 	plagiarism: 'плагиат',
+	commonq: 'частые вопросы',
 	plagdetails: 'разборы R2',
 	recalc: 'пересчёт',
 	subicons: 'иконки тем',

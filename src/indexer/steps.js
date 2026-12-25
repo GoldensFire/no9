@@ -91,8 +91,9 @@ export const STEPS = [
 	{ key: 'copies', name: 'Копии паков', flag: '--copies', byDefault: true, after: ['vk', 'steam', 'parse', 'prints'] },
 	{ key: 'authors', name: 'Один автор — один человек', flag: '--merge-authors', byDefault: true, after: ['vk', 'steam', 'parse', 'copies'] },
 	{ key: 'plagiarism', name: 'Плагиат', flag: '--plagiarism', byDefault: true, after: ['vk', 'steam', 'parse', 'prints', 'copies', 'authors'] },
+	{ key: 'commonq', name: 'Частые вопросы (/stats)', flag: '--common-questions', byDefault: false, after: ['prints', 'copies', 'authors'] },
 	{ key: 'plagdetails', name: 'Подробности плагиата в R2', flag: '--plagiarism-details', byDefault: false, after: ['plagiarism'] },
-	{ key: 'recalc', name: 'Пересчёт уровней и ярлыков', flag: '--recalc', byDefault: false, after: ['stats', 'statsnew', 'topics', 'analyze'] },
+	{ key: 'recalc', name: 'Пересчёт уровней и ярлыков', flag: '--recalc', byDefault: false, after: ['stats', 'statsnew', 'topics', 'analyze', 'copies'] },
 	{ key: 'subicons', name: 'Иконки новых тем', flag: '--subject-icons', byDefault: false, after: ['recalc'] },
 ];
 

@@ -32,6 +32,8 @@ import {
 	computeRoundCurveAndThemeRecords, computeFormats,
 	computeAuthorsAndSeries, computeCitedRecords, enrichCommunity,
 } from './library-stats-deep.js';
+import { readOrComputeTopThemes } from './library-stats-themes.js';
+import { computeTopQuestions } from './library-stats-questions.js';
 
 /** Потолок чистой длительности контента (секунды): всё выше — артефакт старых XML. */
 const MAX_CONTENT_SEC = 12 * 3600;
@@ -104,6 +106,30 @@ const AGE_BUCKETS = [
 	{ key: '25-29', min: 25, max: 30 },
 	{ key: '30+', min: 30, max: Infinity },
 ];
+
+/** Корзины длины медиафайла media_avg (секунды) — B2. */
+const MEDIA_PACE_BUCKETS = [
+	{ key: '<10', min: 0.0001, max: 10 },
+	{ key: '10-20', min: 10, max: 20 },
+	{ key: '20-30', min: 20, max: 30 },
+	{ key: '30-45', min: 30, max: 45 },
+	{ key: '45+', min: 45, max: Infinity },
+];
+
+/** Корзины числа раундов в паке — B3. */
+const ROUND_COUNT_BUCKETS = [
+	{ key: '1-2', min: 1, max: 3 },
+	{ key: '3', min: 3, max: 4 },
+	{ key: '4', min: 4, max: 5 },
+	{ key: '5', min: 5, max: 6 },
+	{ key: '6+', min: 6, max: Infinity },
+];
+
+/** Корзины числа вопросов в одной обычной теме — B3. */
+const Q_PER_THEME_KEYS = ['<=4', '5', '6', '7', '8-9', '10', '11+'];
+
+/** Потолок вменяемой средней длины медиафайла (секунды): 10 мин. */
+const MAX_SANE_MEDIA_AVG = 600;
 
 /** Обратная карта «название праздника → ключ» для разбора franchises. */
 const HOLIDAY_BY_NAME = new Map(
@@ -217,6 +243,26 @@ function createScopeAcc() {
 		sizeBuckets: SIZE_BUCKETS.map(b => ({
 			key: b.key, min: b.min, max: b.max, packs: 0, rated: 0, compStarted: 0, compCompleted: 0,
 		})),
+		mediaPace: {
+			sum: 0,
+			count: 0,
+			list: [],
+			buckets: MEDIA_PACE_BUCKETS.map(b => ({
+				key: b.key, min: b.min, max: b.max, packs: 0, rated: 0, compStarted: 0, compCompleted: 0,
+			})),
+			byYear: new Map(), // year -> { sum, count, list }
+		},
+		structure: {
+			roundsTotal: 0,
+			roundBuckets: ROUND_COUNT_BUCKETS.map(b => ({ key: b.key, min: b.min, max: b.max, packs: 0 })),
+			qptTotal: 0,
+			qptCounts: new Map(Q_PER_THEME_KEYS.map(k => [k, 0])),
+			finalMeasured: 0,
+			withFinal: { packs: 0, compStarted: 0, compCompleted: 0 },
+			withoutFinal: { packs: 0, compStarted: 0, compCompleted: 0 },
+			ctrlWithFinal: { packs: 0, compStarted: 0, compCompleted: 0 },
+			ctrlWithoutFinal: { packs: 0, compStarted: 0, compCompleted: 0 },
+		},
 		authorDiff: new Map([1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(diff => [diff, {
 			diff, packs: 0, leveled: 0, takeSum: 0, rightSum: 0,
 		}])),
@@ -680,6 +726,89 @@ function feedScope(acc, pack, recentCutoff) {
 	// Таймлайн, эволюция и ритм публикаций (МСК)
 	const ym = mskYearMonth(pack.vk_ts);
 
+	// B2: Эффект клипового темпа (media_avg и его эволюция по годам)
+	const mediaAvg = Number(pack.media_avg);
+	if (Number.isFinite(mediaAvg) && mediaAvg > 0 && mediaAvg <= MAX_SANE_MEDIA_AVG) {
+		acc.mediaPace.sum += mediaAvg;
+		acc.mediaPace.count++;
+		acc.mediaPace.list.push(mediaAvg);
+
+		for (const bucket of acc.mediaPace.buckets) {
+			if (mediaAvg >= bucket.min && mediaAvg < bucket.max) {
+				bucket.packs++;
+				if (hasReliableComp) {
+					bucket.rated++;
+					bucket.compStarted += pack.started_games;
+					bucket.compCompleted += Math.min(pack.started_games, pack.completed_games || 0);
+				}
+				break;
+			}
+		}
+
+		if (ym && ym.year >= MIN_YEAR) {
+			let yMp = acc.mediaPace.byYear.get(ym.year);
+			if (!yMp) {
+				yMp = { sum: 0, count: 0, list: [] };
+				acc.mediaPace.byYear.set(ym.year, yMp);
+			}
+			yMp.sum += mediaAvg;
+			yMp.count++;
+			yMp.list.push(mediaAvg);
+		}
+	}
+
+	// B3: Анатомия структуры пака (раунды, вопросов в теме, эффект Финала)
+	if (rd > 0) {
+		acc.structure.roundsTotal++;
+		for (const b of acc.structure.roundBuckets) {
+			if (rd >= b.min && rd < b.max) {
+				b.packs++;
+				break;
+			}
+		}
+	}
+
+	const bd = pack.durBreakdown;
+	const hasFinalKnown = Boolean(bd && typeof bd === 'object' && Number.isFinite(Number(bd.finalThemes)));
+	const finalThemes = hasFinalKnown ? Math.max(0, Number(bd.finalThemes) || 0) : 0;
+	const finalQ = hasFinalKnown ? Math.max(0, Number(bd.finalQ) || 0) : 0;
+	const regularQ = hasFinalKnown && Number.isFinite(Number(bd.regularQ)) ? Math.max(0, Number(bd.regularQ)) : q;
+	const regularThemes = hasFinalKnown ? Math.max(0, th - finalThemes) : th;
+
+	if (regularThemes > 0 && regularQ > 0) {
+		const qpt = Math.round(regularQ / regularThemes);
+		if (qpt >= 1 && qpt <= 40) {
+			acc.structure.qptTotal++;
+			const qKey = qpt <= 4 ? '<=4'
+				: qpt === 5 ? '5'
+				: qpt === 6 ? '6'
+				: qpt === 7 ? '7'
+				: qpt <= 9 ? '8-9'
+				: qpt === 10 ? '10'
+				: '11+';
+			acc.structure.qptCounts.set(qKey, (acc.structure.qptCounts.get(qKey) ?? 0) + 1);
+		}
+	}
+
+	if (hasFinalKnown) {
+		const hasFinal = finalThemes > 0 || finalQ > 0;
+		acc.structure.finalMeasured++;
+		const slot = hasFinal ? acc.structure.withFinal : acc.structure.withoutFinal;
+		slot.packs++;
+		if (hasReliableComp) {
+			slot.compStarted += pack.started_games;
+			slot.compCompleted += Math.min(pack.started_games, pack.completed_games || 0);
+		}
+		if (pack.isVk && q >= 80 && q <= 160) {
+			const cSlot = hasFinal ? acc.structure.ctrlWithFinal : acc.structure.ctrlWithoutFinal;
+			cSlot.packs++;
+			if (hasReliableComp) {
+				cSlot.compStarted += pack.started_games;
+				cSlot.compCompleted += Math.min(pack.started_games, pack.completed_games || 0);
+			}
+		}
+	}
+
 	if (ym && ym.year >= MIN_YEAR) {
 		const yEntry = acc.years.get(ym.year) ?? { year: ym.year, vk: 0, steamOnly: 0 };
 		if (pack.isVk) yEntry.vk++; else yEntry.steamOnly++;
@@ -875,6 +1004,63 @@ function finalizeScope(acc, authorCounts, now) {
 	const questionBuckets = finalizeCompBuckets(acc.questionBuckets);
 	const sizeBuckets = finalizeCompBuckets(acc.sizeBuckets);
 
+	// B2: Эффект клипового темпа
+	const mediaPaceByYear = [];
+	const nowYmForPace = mskYearMonth(now);
+	const maxYearForPace = nowYmForPace?.year ?? new Date(now).getUTCFullYear();
+	for (let y = MIN_YEAR; y <= maxYearForPace; y++) {
+		const item = acc.mediaPace.byYear.get(y);
+		if (item && item.count >= 15) {
+			mediaPaceByYear.push({
+				year: y,
+				avg: round1(item.sum / item.count),
+				median: round1(median(item.list)),
+				packs: item.count,
+			});
+		}
+	}
+	const mediaPace = {
+		measured: acc.mediaPace.count,
+		avgSec: acc.mediaPace.count > 0 ? round1(acc.mediaPace.sum / acc.mediaPace.count) : null,
+		medianSec: acc.mediaPace.count > 0 ? round1(median(acc.mediaPace.list)) : null,
+		buckets: finalizeCompBuckets(acc.mediaPace.buckets),
+		byYear: mediaPaceByYear,
+	};
+
+	// B3: Анатомия структуры пака и эффект Финала
+	const finSide = (slot, denom) => ({
+		packs: slot.packs,
+		share: denom > 0 ? round1((slot.packs / denom) * 100) : 0,
+		avgComp: slot.compStarted > 0 ? round1((slot.compCompleted / slot.compStarted) * 100) : null,
+	});
+	const ctrlDenom = acc.structure.ctrlWithFinal.packs + acc.structure.ctrlWithoutFinal.packs;
+	const structure = {
+		roundsTotal: acc.structure.roundsTotal,
+		rounds: acc.structure.roundBuckets.map(b => ({
+			key: b.key,
+			packs: b.packs,
+			share: acc.structure.roundsTotal > 0 ? round1((b.packs / acc.structure.roundsTotal) * 100) : 0,
+		})),
+		qptTotal: acc.structure.qptTotal,
+		qPerTheme: Q_PER_THEME_KEYS.map(key => {
+			const packs = acc.structure.qptCounts.get(key) ?? 0;
+			return {
+				key,
+				packs,
+				share: acc.structure.qptTotal > 0 ? round1((packs / acc.structure.qptTotal) * 100) : 0,
+			};
+		}),
+		finalMeasured: acc.structure.finalMeasured,
+		finalEffect: {
+			withFinal: finSide(acc.structure.withFinal, acc.structure.finalMeasured),
+			withoutFinal: finSide(acc.structure.withoutFinal, acc.structure.finalMeasured),
+			controlled: {
+				withFinal: finSide(acc.structure.ctrlWithFinal, ctrlDenom),
+				withoutFinal: finSide(acc.structure.ctrlWithoutFinal, ctrlDenom),
+			},
+		},
+	};
+
 	const authorDiff = [1, 2, 3, 4, 5, 6, 7, 8, 9, 10].map(diff => {
 		const item = acc.authorDiff.get(diff);
 
@@ -1053,6 +1239,8 @@ function finalizeScope(acc, authorCounts, now) {
 		durationBuckets,
 		questionBuckets,
 		sizeBuckets,
+		mediaPace,
+		structure,
 		authorDiff,
 		quality,
 		timeline: { years, months },
@@ -1085,13 +1273,7 @@ export function computeLibraryStats(db, options = {}) {
 	const hasDuration = hasTable(db, 'pack_duration');
 	const hasSteam = hasTable(db, 'pack_steam');
 
-	// Подсчёт авторов в обоих срезах одним проходом SQL
-	const authorRowVk = db.prepare(`
-		SELECT COUNT(DISTINCT a.canon_key) AS authors, COUNT(DISTINCT a.author_key) AS signatures
-		FROM pack_authors a JOIN packages p ON p.id = a.package_id
-		WHERE p.status = 'ok' AND p.url <> ''
-	`).get() ?? { authors: 0, signatures: 0 };
-
+	// Подсчёт авторов в общей базе одним проходом SQL
 	const authorRowAll = db.prepare(`
 		SELECT COUNT(DISTINCT a.canon_key) AS authors, COUNT(DISTINCT a.author_key) AS signatures
 		FROM pack_authors a JOIN packages p ON p.id = a.package_id
@@ -1153,7 +1335,7 @@ export function computeLibraryStats(db, options = {}) {
 			p.decades, p.decade_coverage, p.origins, p.origin_coverage,
 			p.franchises, p.franchise_top, p.franchise_top_share, p.repeat_share,
 			p.audience_from, p.audience_to, p.audience_male,
-			p.language, p.language_ai, p.logo_state, p.logo_file,
+			p.language, p.language_ai, p.logo_state, p.logo_file, p.media_avg,
 			p.stats_twins, p.obscene, p.plagiarism_kind, p.plagiarism_sources,
 			s.started_games, s.completed_games, s.shown, s.answered, s.correct,
 			s.take_percent, s.right_percent, s.level, s.found,
@@ -1164,13 +1346,16 @@ export function computeLibraryStats(db, options = {}) {
 		WHERE p.status = 'ok'
 	`).all();
 
-	const vkAcc = createScopeAcc();
 	const allAcc = createScopeAcc();
 	const packMap = new Map();
-	const vkIds = new Set();
 	const scatterCandidates = [];
 
-	// Для блока сравнения ВК vs Steam
+	// Для блока сравнения ВК vs Steam (без дублирования полного прохода vkAcc)
+	let vkPacks = 0;
+	let vkQSum = 0;
+	let vkQCount = 0;
+	let vkMbSum = 0;
+	let vkMbCount = 0;
 	let vkOnlyCount = 0;
 	let bothCount = 0;
 	let steamOnlyCount = 0;
@@ -1220,8 +1405,17 @@ export function computeLibraryStats(db, options = {}) {
 		const steamInfo = steamByTarget.get(row.id) ?? null;
 
 		if (isVk) {
+			vkPacks++;
 			if (steamInfo) bothCount++; else vkOnlyCount++;
 			if (row.vk_ts >= recentCutoff) vkRecent90++;
+			if (row.question_count > 0) {
+				vkQSum += row.question_count;
+				vkQCount++;
+			}
+			if (row.size > 0) {
+				vkMbSum += row.size / 1024 / 1024;
+				vkMbCount++;
+			}
 		} else {
 			steamOnlyCount++;
 			if (row.vk_ts >= recentCutoff) steamRecent90++;
@@ -1238,9 +1432,11 @@ export function computeLibraryStats(db, options = {}) {
 		// Длительность партии с защитой от выбросов (> 12 ч чистого контента)
 		let playSec = null;
 		let hasBreakdown = false;
+		let durBreakdown = null;
 
 		if (row.dur_sec > 0 && row.dur_sec <= MAX_CONTENT_SEC) {
 			const breakdown = row.dur_breakdown ? jsonOrDefault(row.dur_breakdown, null) : null;
+			durBreakdown = breakdown;
 			hasBreakdown = Boolean(breakdown);
 			const est = estimatePlayDuration(
 				breakdown,
@@ -1267,6 +1463,7 @@ export function computeLibraryStats(db, options = {}) {
 			...row,
 			isVk,
 			playSec,
+			durBreakdown,
 			lang: packLang(row),
 			contentStat: jsonOrDefault(row.content_stat, {}),
 			specialStat: jsonOrDefault(row.special_stat, null),
@@ -1282,11 +1479,6 @@ export function computeLibraryStats(db, options = {}) {
 		packMap.set(row.id, parsed);
 
 		feedScope(allAcc, parsed, recentCutoff);
-
-		if (isVk) {
-			vkIds.add(row.id);
-			feedScope(vkAcc, parsed, recentCutoff);
-		}
 
 		// Отбор в «Зал рекордов»: строго obscene = 0
 		const safeForRecords = row.obscene === 0;
@@ -1339,24 +1531,23 @@ export function computeLibraryStats(db, options = {}) {
 		}
 	}
 
-	const vk = finalizeScope(vkAcc, authorRowVk, now);
 	const all = finalizeScope(allAcc, authorRowAll, now);
+	all.summary.vkPacks = vkPacks;
+	all.summary.steamOnlyPacks = steamOnlyCount;
 
 	// Глубокая аналитика (этап 2): раунды/темы, кодеки, Парето/серии, цитируемость, сообщество
 	const deepRounds = computeRoundCurveAndThemeRecords(db, packMap);
-	const deepFormats = computeFormats(db, vkIds);
+	const deepFormats = computeFormats(db);
 	const deepAuthors = computeAuthorsAndSeries(db, packMap);
+	const topThemes = readOrComputeTopThemes(db, packMap);
+	const topQuestions = computeTopQuestions(db);
 	const mostCited = computeCitedRecords(rows, packMap, recordCard);
 	const enriched = enrichCommunity(community, packMap, recordCard);
 
-	vk.roundCurve = deepRounds.roundCurve.vk;
-	all.roundCurve = deepRounds.roundCurve.all;
-	vk.formats = deepFormats.vk;
-	all.formats = deepFormats.all;
-	vk.authors = deepAuthors.vk.authors;
-	all.authors = deepAuthors.all.authors;
-	vk.series = deepAuthors.vk.series;
-	all.series = deepAuthors.all.series;
+	all.roundCurve = deepRounds.roundCurve;
+	all.formats = deepFormats;
+	all.authors = deepAuthors.authors;
+	all.series = deepAuthors.series;
 
 	const scatterPoints = scatterCandidates
 		.sort((a, b) => (b.started_games || 0) - (a.started_games || 0))
@@ -1451,20 +1642,18 @@ export function computeLibraryStats(db, options = {}) {
 		),
 		topStreamed: enriched.topStreamed,
 		mostCited,
+		veterans: deepAuthors.veterans,
 		hardestThemes: deepRounds.hardestThemes,
 		easiestThemes: deepRounds.easiestThemes,
 	};
 
-	const vkAvgQ = vkAcc.qList.length > 0
-		? Math.round(vkAcc.questions / vkAcc.qList.length)
-		: 0;
-	const vkAvgMb = vkAcc.mbList.length > 0
-		? round1((vkAcc.sizeBytes / 1024 / 1024) / vkAcc.mbList.length)
-		: 0;
+	const vkAvgQ = vkQCount > 0 ? Math.round(vkQSum / vkQCount) : 0;
+	const vkAvgMb = vkMbCount > 0 ? round1(vkMbSum / vkMbCount) : 0;
 
 	return {
 		generatedAt: now,
-		scopes: { vk, all },
+		// Минимальная заглушка scopes.vk.summary.packs для обратной совместимости
+		scopes: { vk: { summary: { packs: vkPacks } }, all },
 		scatter: { points: scatterPoints },
 		steam: {
 			vkOnly: vkOnlyCount,
@@ -1481,5 +1670,7 @@ export function computeLibraryStats(db, options = {}) {
 		},
 		community: enriched.community,
 		records,
+		topThemes,
+		topQuestions,
 	};
 }

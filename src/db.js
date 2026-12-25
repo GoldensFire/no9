@@ -324,6 +324,51 @@ CREATE TABLE IF NOT EXISTS pack_memes (
 
 CREATE INDEX IF NOT EXISTS ix_pack_memes_state ON pack_memes (state, total_share DESC);
 
+CREATE TABLE IF NOT EXISTS pack_unplayable (
+	pack_key TEXT PRIMARY KEY,
+	state TEXT NOT NULL DEFAULT 'unplayable',
+	reason TEXT NOT NULL,
+	question_count INTEGER NOT NULL DEFAULT 0,
+	unique_questions INTEGER NOT NULL DEFAULT 0,
+	dup_questions INTEGER NOT NULL DEFAULT 0,
+	empty_questions INTEGER NOT NULL DEFAULT 0,
+	max_same INTEGER NOT NULL DEFAULT 0,
+	content_key TEXT,
+	checked_at INTEGER NOT NULL,
+	manual_state TEXT,
+	manual_reason TEXT,
+	manual_by INTEGER,
+	manual_at INTEGER,
+	manual_content_key TEXT
+);
+
+CREATE INDEX IF NOT EXISTS ix_pack_unplayable_state
+	ON pack_unplayable (state, manual_state);
+
+CREATE TABLE IF NOT EXISTS library_common_questions (
+	fp TEXT NOT NULL,
+	media_bytes INTEGER NOT NULL DEFAULT 0,
+	kind TEXT NOT NULL,
+	authors_count INTEGER NOT NULL,
+	packs_count INTEGER NOT NULL,
+	recent_180 INTEGER NOT NULL DEFAULT 0,
+	first_ts INTEGER,
+	top_theme TEXT NOT NULL DEFAULT '',
+	sample_pack_id INTEGER,
+	sample_packs TEXT NOT NULL DEFAULT '[]',
+	text TEXT,
+	answer TEXT,
+	media_kind TEXT,
+	media_name TEXT,
+	obscene INTEGER NOT NULL DEFAULT 0,
+	hidden INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL,
+	PRIMARY KEY (fp, media_bytes)
+);
+
+CREATE INDEX IF NOT EXISTS ix_common_q_rank
+	ON library_common_questions (kind, hidden, obscene, authors_count DESC, packs_count DESC);
+
 CREATE TABLE IF NOT EXISTS pack_prints (
 	package_id INTEGER PRIMARY KEY REFERENCES packages (id) ON DELETE CASCADE,
 	prints BLOB NOT NULL,

@@ -10,7 +10,7 @@
 import { jsonOrDefault, AUTHOR_NAME_SQL } from './keys.js';
 import { isObsceneName } from './obscene.js';
 import { seriesKey, isRealSeries, seriesTitle } from './series.js';
-import { packSlug } from './slug.js';
+import { authorSlug, packSlug } from './slug.js';
 
 const round1 = value => Math.round(value * 10) / 10;
 
@@ -69,7 +69,6 @@ function finalizeRoundCurve(acc) {
  *   2) «Самые сложные и самые лёгкие отдельные темы» (строго obscene = 0).
  */
 export function computeRoundCurveAndThemeRecords(db, packMap) {
-	const vkCurve = createRoundCurveAcc();
 	const allCurve = createRoundCurveAcc();
 	const hardestCandidates = [];
 	const easiestCandidates = [];
@@ -161,8 +160,7 @@ export function computeRoundCurveAndThemeRecords(db, packMap) {
 			}
 		}
 
-		// Добавляем раунды в оба аккумулятора (all и vk)
-		const targets = pack.isVk ? [allCurve, vkCurve] : [allCurve];
+		// Добавляем раунды в аккумулятор all
 		let lastRegRetention = 1;
 
 		for (const pr of parsedRounds) {
@@ -183,18 +181,16 @@ export function computeRoundCurveAndThemeRecords(db, packMap) {
 				}
 			}
 
-			for (const target of targets) {
-				const bucket = target.get(pr.key);
-				bucket.packs++;
-				bucket.shown += pr.shown;
-				bucket.answered += pr.answered;
-				bucket.correct += pr.correct;
-				bucket.wrong += pr.wrong;
+			const bucket = allCurve.get(pr.key);
+			bucket.packs++;
+			bucket.shown += pr.shown;
+			bucket.answered += pr.answered;
+			bucket.correct += pr.correct;
+			bucket.wrong += pr.wrong;
 
-				if (retention !== null && Number.isFinite(retention)) {
-					bucket.retentionSum += Math.min(1, retention);
-					bucket.retentionCount++;
-				}
+			if (retention !== null && Number.isFinite(retention)) {
+				bucket.retentionSum += Math.min(1, retention);
+				bucket.retentionCount++;
 			}
 		}
 
@@ -267,10 +263,7 @@ export function computeRoundCurveAndThemeRecords(db, packMap) {
 	const stripScore = ({ scoreEasy, ...rest }) => rest;
 
 	return {
-		roundCurve: {
-			vk: finalizeRoundCurve(vkCurve),
-			all: finalizeRoundCurve(allCurve),
-		},
+		roundCurve: finalizeRoundCurve(allCurve),
 		hardestThemes: hardestCandidates
 			.sort((a, b) => a.take - b.take || a.right - b.right || b.shown - a.shown)
 			.slice(0, 5)
@@ -303,22 +296,16 @@ function compactFormatMap(map, limit = 6) {
 }
 
 /** Кодеки и форматы медиафайлов из таблицы pack_formats. */
-export function computeFormats(db, vkIds) {
-	const empty = () => ({
+export function computeFormats(db) {
+	const all = {
 		packsMeasured: 0,
 		images: new Map(),
 		audio: new Map(),
 		video: new Map(),
-	});
-
-	const vk = empty();
-	const all = empty();
+	};
 
 	if (!hasTable(db, 'pack_formats')) {
-		return {
-			vk: { packsMeasured: 0, images: [], audio: [], video: [] },
-			all: { packsMeasured: 0, images: [], audio: [], video: [] },
-		};
+		return { packsMeasured: 0, images: [], audio: [], video: [] };
 	}
 
 	const rows = db.prepare(`
@@ -328,8 +315,14 @@ export function computeFormats(db, vkIds) {
 		WHERE p.status = 'ok'
 	`).all();
 
-	const addBucket = (target, parsed) => {
-		target.packsMeasured++;
+	for (const row of rows) {
+		const parsed = jsonOrDefault(row.formats, null);
+
+		if (!parsed) {
+			continue;
+		}
+
+		all.packsMeasured++;
 
 		for (const kind of ['images', 'audio', 'video']) {
 			const obj = parsed?.[kind];
@@ -351,38 +344,22 @@ export function computeFormats(db, vkIds) {
 					continue;
 				}
 
-				target[kind].set(key, (target[kind].get(key) ?? 0) + count);
+				all[kind].set(key, (all[kind].get(key) ?? 0) + count);
 			}
-		}
-	};
-
-	for (const row of rows) {
-		const parsed = jsonOrDefault(row.formats, null);
-
-		if (!parsed) {
-			continue;
-		}
-
-		addBucket(all, parsed);
-
-		if (vkIds.has(row.package_id)) {
-			addBucket(vk, parsed);
 		}
 	}
 
-	const finish = target => ({
-		packsMeasured: target.packsMeasured,
-		images: compactFormatMap(target.images, 6),
-		audio: compactFormatMap(target.audio, 5),
-		video: compactFormatMap(target.video, 5),
-	});
-
-	return { vk: finish(vk), all: finish(all) };
+	return {
+		packsMeasured: all.packsMeasured,
+		images: compactFormatMap(all.images, 6),
+		audio: compactFormatMap(all.audio, 5),
+		video: compactFormatMap(all.video, 5),
+	};
 }
 
 /**
  * Пирамида авторов (Парето), концентрация игр, соавторство и Топ-8 серий паков
- * по src/series.js для обоих срезов (`vk` и `all`).
+ * по src/series.js.
  */
 export function computeAuthorsAndSeries(db, packMap) {
 	const rows = db.prepare(`
@@ -394,14 +371,11 @@ export function computeAuthorsAndSeries(db, packMap) {
 		WHERE p.status = 'ok'
 	`).all();
 
-	const createAcc = () => ({
+	const allAcc = {
 		byAuthor: new Map(),      // canon_key -> { name, packs: Set<id>, games: number }
 		packAuthors: new Map(),   // package_id -> Set<canon_key>
 		seriesGroups: new Map(),  // `${canon_key}\0${sKey}` -> { canonKey, author, sKey, names: [], packIds: Set, games: 0 }
-	});
-
-	const vkAcc = createAcc();
-	const allAcc = createAcc();
+	};
 
 	const feed = (acc, row, pack, games) => {
 		const cKey = row.canon_key;
@@ -413,13 +387,30 @@ export function computeAuthorsAndSeries(db, packMap) {
 		let auth = acc.byAuthor.get(cKey);
 
 		if (!auth) {
-			auth = { name: row.canon_name || cKey, packs: new Set(), games: 0 };
+			auth = {
+				key: cKey,
+				name: row.canon_name || cKey,
+				packs: new Set(),
+				games: 0,
+				years: new Set(),
+				safePacks: 0,
+			};
 			acc.byAuthor.set(cKey, auth);
 		}
 
 		if (!auth.packs.has(row.package_id)) {
 			auth.packs.add(row.package_id);
 			auth.games += games;
+			if (pack.obscene === 0) {
+				auth.safePacks++;
+			}
+		}
+
+		if (Number.isFinite(pack.vk_ts) && pack.vk_ts > 0) {
+			const y = new Date(pack.vk_ts + 3 * 3600 * 1000).getUTCFullYear();
+			if (y >= 2017 && y <= 2035) {
+				auth.years.add(y);
+			}
 		}
 
 		let pSet = acc.packAuthors.get(row.package_id);
@@ -465,10 +456,6 @@ export function computeAuthorsAndSeries(db, packMap) {
 		const games = pack.found === 1 && pack.started_games > 0 ? pack.started_games / twins : 0;
 
 		feed(allAcc, row, pack, games);
-
-		if (pack.isVk) {
-			feed(vkAcc, row, pack, games);
-		}
 	}
 
 	const finalize = acc => {
@@ -476,6 +463,17 @@ export function computeAuthorsAndSeries(db, packMap) {
 		const counts = AUTHOR_BUCKETS.map(b => ({ key: b.key, min: b.min, max: b.max, authors: 0 }));
 		const gameList = [];
 		let totalGames = 0;
+
+		const LONGEVITY_BUCKETS = [
+			{ key: '1', min: 1, max: 2, authors: 0 },
+			{ key: '2', min: 2, max: 3, authors: 0 },
+			{ key: '3-4', min: 3, max: 5, authors: 0 },
+			{ key: '5+', min: 5, max: Infinity, authors: 0 },
+		];
+		const yearNew = new Map();
+		const yearActive = new Map();
+		let datedAuthors = 0;
+		const veteranPool = [];
 
 		for (const auth of acc.byAuthor.values()) {
 			const n = auth.packs.size;
@@ -489,7 +487,50 @@ export function computeAuthorsAndSeries(db, packMap) {
 
 			gameList.push(auth.games);
 			totalGames += auth.games;
+
+			const yCount = auth.years.size;
+			if (yCount > 0) {
+				datedAuthors++;
+				for (const lb of LONGEVITY_BUCKETS) {
+					if (yCount >= lb.min && yCount < lb.max) {
+						lb.authors++;
+						break;
+					}
+				}
+				const sortedYears = [...auth.years].sort((a, b) => a - b);
+				const firstY = sortedYears[0];
+				const lastY = sortedYears[sortedYears.length - 1];
+				yearNew.set(firstY, (yearNew.get(firstY) ?? 0) + 1);
+				for (const y of sortedYears) {
+					yearActive.set(y, (yearActive.get(y) ?? 0) + 1);
+				}
+
+				if (yCount >= 3 && auth.safePacks > 0 && !isObsceneName(auth.name)) {
+					veteranPool.push({
+						key: auth.key,
+						name: auth.name,
+						slug: authorSlug(auth.name),
+						years: yCount,
+						span: lastY - firstY + 1,
+						firstYear: firstY,
+						lastYear: lastY,
+						packs: auth.packs.size,
+						games: Math.round(auth.games),
+					});
+				}
+			}
 		}
+
+		const allYears = [...yearActive.keys()].sort((a, b) => a - b);
+		const newByYear = allYears.map(year => ({
+			year,
+			newAuthors: yearNew.get(year) ?? 0,
+			activeAuthors: yearActive.get(year) ?? 0,
+		}));
+
+		const veterans = veteranPool
+			.sort((a, b) => b.years - a.years || b.span - a.span || b.packs - a.packs || b.games - a.games)
+			.slice(0, 8);
 
 		gameList.sort((a, b) => b - a);
 		const sumTop = n => gameList.slice(0, n).reduce((sum, v) => sum + v, 0);
@@ -573,15 +614,22 @@ export function computeAuthorsAndSeries(db, packMap) {
 					totalGames: Math.round(totalGames),
 				},
 				coauthorship: { solo, team, maxTeam },
+				longevity: {
+					total: datedAuthors,
+					buckets: LONGEVITY_BUCKETS.map(lb => ({
+						key: lb.key,
+						authors: lb.authors,
+						share: datedAuthors > 0 ? round1((lb.authors / datedAuthors) * 100) : 0,
+					})),
+					newByYear,
+				},
 			},
 			series,
+			veterans,
 		};
 	};
 
-	return {
-		vk: finalize(vkAcc),
-		all: finalize(allAcc),
-	};
+	return finalize(allAcc);
 }
 
 /**
@@ -687,6 +735,10 @@ export function enrichCommunity(raw, packMap, recordCard) {
 		raw.topPlanned,
 		(pack, item) => recordCard(pack, item.count || 0),
 	);
+	const topRated = resolveCards(
+		raw.topRated,
+		(pack, item) => recordCard(pack, round1(item.avgScore || 0), { count: item.count || 0 }),
+	);
 
 	return {
 		topStreamed,
@@ -704,6 +756,10 @@ export function enrichCommunity(raw, packMap, recordCard) {
 			streamedPacks: raw.streamedPacks ?? 0,
 			streamChannels: raw.streamChannels ?? 0,
 			streamTopics: (raw.streamTopics ?? []).slice(0, 8),
+			streamPlatforms: raw.streamPlatforms ?? [],
+			topChannels: raw.topChannels ?? [],
+			hostBot: raw.hostBot ?? null,
+			avgStreamSec: raw.avgStreamSec ?? null,
 			users: raw.users ?? 0,
 			playedMarks: raw.playedMarks ?? 0,
 			playedPacks: raw.playedPacks ?? 0,
@@ -711,6 +767,11 @@ export function enrichCommunity(raw, packMap, recordCard) {
 			plannedPacks: raw.plannedPacks ?? 0,
 			ratings: raw.ratings ?? 0,
 			avgRating: raw.avgRating ?? null,
+			ratingHist: raw.ratingHist ?? [],
+			topRated,
+			topSubscribedAuthors: raw.topSubscribedAuthors ?? [],
+			rarestAchievements: raw.rarestAchievements ?? null,
+			memes: raw.memes ?? null,
 			comments: raw.comments ?? 0,
 			topPlayed,
 			topPlanned,

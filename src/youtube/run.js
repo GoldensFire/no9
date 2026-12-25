@@ -295,6 +295,14 @@ export async function run(o = options()) {
 				let res = null;
 				if (item.gone) {
 					res = { status: 'gone', engine: o.engine, calls: 0, tokensIn: 0, frames: 0, signs: 0, error: 'видео удалено или недоступно', packs: [], near: [], names: [], inside: [] };
+				} else if (o.engine === 'gemini' && (v.unlisted || v.ageRestricted)) {
+					// Gemini Video API принимает только публичные ролики без 18+ — на unlisted/18+
+					// он всегда отвечает 403 PERMISSION_DENIED. Не тратим вызов и помечаем planKey='yt-*',
+					// чтобы локальный сканер (--local) при случае смог досмотреть такой ролик сам.
+					const reason = v.unlisted
+						? 'доступ по ссылке (unlisted) — Gemini не видит'
+						: 'возрастное ограничение 18+ — Gemini не видит';
+					res = { status: 'restricted', engine: 'gemini', calls: 0, tokensIn: 0, signs: 0, planKey: 'yt-restricted', error: reason, packs: [], near: [], names: [], inside: [] };
 				} else if (o.engine === 'gemini') {
 					try {
 						res = await scanYoutubeVideo(v, ctx);

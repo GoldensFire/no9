@@ -5,8 +5,10 @@
 // меняется только то, как из неё делаются выводы.
 
 import { config, MISC_KEY } from '../config.js';
-import { db, jsonOrDefault, markObscene, refreshStatsTwins, repeatShare } from '../db.js';
-import { OFFSITE_SHARE_SQL } from '../keys.js';
+import { db, jsonOrDefault, markObscene, packKey, refreshStatsTwins, repeatShare } from '../db.js';
+import { OFFSITE_SHARE_SQL, PACK_KEY_SQL } from '../keys.js';
+import { analyzePackPrints, unplayableContentKey } from '../unplayable.js';
+import { storeUnplayable } from './store.js';
 import { CYRILLIC_LANGS, langKey, languageByThemes } from '../language.js';
 import { toLevel } from '../stats.js';
 import { toPrimary } from '../topics.js';
@@ -414,6 +416,64 @@ function recalcStaged() {
 	}
 }
 
+/**
+ * Оффлайн-пересчёт неиграбельных паков по уже сохранённым отпечаткам pack_prints.
+ * Не требует скачивания .siq и не затирает ручные решения админа (manual_*).
+ */
+export function recalcUnplayable() {
+	const target = targetSql();
+
+	const rows = db.prepare(`
+		SELECT p.id, p.copy_of, p.source_key, p.size, p.question_count, p.file_ts,
+			q.prints, q.version AS prints_version
+		FROM packages p
+		JOIN pack_prints q ON q.package_id = p.id
+		WHERE p.status IN ('ok', 'staged')${target.where}
+	`).all(...target.params);
+
+	let sameCount = 0;
+	let emptyCount = 0;
+
+	db.exec('BEGIN');
+	try {
+		for (const row of rows) {
+			const verdict = analyzePackPrints(
+				row.prints,
+				row.prints_version ?? 1,
+				row.question_count ?? 0,
+				row.size ?? 0,
+			);
+			storeUnplayable(packKey(row), verdict, unplayableContentKey(row));
+
+			if (verdict?.reason === 'same_questions') {
+				sameCount++;
+			} else if (verdict?.reason === 'empty_questions') {
+				emptyCount++;
+			}
+		}
+
+		// Убираем осиротевшие авто-строки у паков, ушедших из ok/staged (dead/gone/copy/offsite)
+		if (!target.where) {
+			db.exec(`
+				DELETE FROM pack_unplayable
+				WHERE (manual_state IS NULL OR manual_state = '')
+					AND NOT EXISTS (
+						SELECT 1 FROM packages p
+						WHERE p.status IN ('ok', 'staged') AND ${PACK_KEY_SQL} = pack_unplayable.pack_key
+					)
+			`);
+		}
+
+		db.exec('COMMIT');
+	} catch (error) {
+		try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+		throw error;
+	}
+
+	say('recalc', `неиграбельные паки: проверено ${rows.length}, помечено ${sameCount + emptyCount} `
+		+ `(одни и те же вопросы: ${sameCount}, пустые вопросы: ${emptyCount})`);
+}
+
 /** Общий пересчёт по сохранённым данным: и уровни, и ярлыки, и чужие ссылки, и названия. */
 export function recalcAll() {
 	recalcStaged();
@@ -423,4 +483,5 @@ export function recalcAll() {
 	recalcObscene();
 	recalcLanguages();
 	recalcTwins();
+	recalcUnplayable();
 }

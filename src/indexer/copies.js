@@ -20,10 +20,10 @@
 // Приговоры выносятся всей библиотеке разом, поэтому шаг ждёт разбора
 // и отпечатков по-настоящему, а не «кормится» ими (см. STEPS в steps.js).
 
-import { db, buildAuthorKey } from '../db.js';
+import { db, buildAuthorKey, refreshStatsTwins } from '../db.js';
 import { contentTs, decodePrints } from '../plagiarism.js';
 import { say } from './progress.js';
-import { targetSql } from './queue.js';
+import { onlyAuthors, onlyPacks } from './options.js';
 import { markSteamDupes } from './steam-dupes.js';
 import { readVerifiedAccountLinks, restorePackEngagement, sameVerifiedOwner } from './pack-restore.js';
 
@@ -577,8 +577,29 @@ function syncPackSteamLinks() {
 
 export function markCopies() {
 	// Сужение написано под UPDATE, поэтому и таблица названа полным именем:
-	// у запроса на изменение алиаса «p» нет, и «p.id IN (…)» в нём — ошибка
-	const target = targetSql('packages');
+	// у запроса на изменение алиаса «p» нет, и «p.id IN (…)» в нём — ошибка.
+	// Отсечка --fresh=N сюда нарочно НЕ попадает: markCopies уже обошёл всю
+	// базу и сложил пары ВК ↔ Steam, где Steam-пак выложен на день-два раньше
+	// ВК-пака. Резать UPDATE по freshSince значило бы не склеивать свежий
+	// ВК-пак с его вчерашним Steam-двойником вплоть до ночного прохода.
+	const targetParts = [];
+	const targetParams = [];
+
+	if (onlyPacks.length > 0) {
+		targetParts.push(`packages.id IN (${onlyPacks.map(() => '?').join(',')})`);
+		targetParams.push(...onlyPacks);
+	}
+
+	if (onlyAuthors.length > 0) {
+		targetParts.push(`EXISTS (SELECT 1 FROM pack_authors a WHERE a.package_id = packages.id
+			AND a.author_key IN (${onlyAuthors.map(() => '?').join(',')}))`);
+		targetParams.push(...onlyAuthors);
+	}
+
+	const target = {
+		where: targetParts.length > 0 ? ` AND (${targetParts.join(' OR ')})` : '',
+		params: targetParams,
+	};
 	const publishedIds = readPublishedIds();
 	const verifiedLinks = readVerifiedAccountLinks(db);
 
@@ -910,11 +931,16 @@ export function markCopies() {
 	// перезалитых паков авторизованных авторов на актуальный живой пак
 	restorePackEngagement(db);
 
+	// После склейки копий пересчитываем число тёзок (stats_twins) сразу же,
+	// иначе у живого пака статистика и «пак 1/2» остаются поделёнными до следующего recalc
+	const twinsUpdated = refreshStatsTwins();
+
 	say(
 		'copies',
 		`копий в базе ${copies.size}: спрятано ${marked}, возвращено ${freed}`
 		+ `${promotedCount ? `, повышено Steam→ВК ${promotedCount}` : ''}`
-		+ `${steamSync.linked || steamSync.updated ? `; Steam-зеркал ${steamSync.linked} (обновлено привязок ${steamSync.updated})` : ''}.`,
+		+ `${steamSync.linked || steamSync.updated ? `; Steam-зеркал ${steamSync.linked} (обновлено привязок ${steamSync.updated})` : ''}`
+		+ `${twinsUpdated ? `; тёзки пересчитаны у ${twinsUpdated}` : ''}.`,
 	);
 
 	// После актуализации копий и target_package_id собираем группы Steam-дублей одного аккаунта

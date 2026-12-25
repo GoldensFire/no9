@@ -12,12 +12,13 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import { config } from '../config.js';
-import { db, authorsOrVk, buildMatchKey, jsonOrDefault, saveAuthors } from '../db.js';
+import { db, authorsOrVk, buildMatchKey, jsonOrDefault, packKey, saveAuthors } from '../db.js';
 import { DeadLinkError } from '../zip.js';
 import { SteamGoneError } from '../steam/session.js';
 import { isObsceneName } from '../obscene.js';
 import { hyxDetail, hyxFiles } from '../hyx.js';
 import { parseContentXml } from '../siq.js';
+import { analyzeParsedQuestions, unplayableContentKey } from '../unplayable.js';
 import { mediaKind, plainName } from '../duration.js';
 import { measurePackDurationDetail } from '../pack-duration.js';
 import { ensurePreview, ensureThumb, hasPreview, isAvif } from '../thumbs.js';
@@ -28,7 +29,7 @@ import { say } from './progress.js';
 import { NEWEST_FIRST, queueNote, targetSql } from './queue.js';
 import {
 	clearRecheck, markPackSteamState, resetSteamTopics, storeDurations, storePackDuration,
-	storePrints, updateFailed, updateFileName, updateJunk, updateLogo,
+	storePrints, storeUnplayable, updateFailed, updateFileName, updateJunk, updateLogo,
 	updatePackSteamManifest, updateParsed,
 } from './store.js';
 
@@ -228,8 +229,8 @@ export async function parsePackages() {
 	// Разбор идёт с самых свежих (см. NEWEST_FIRST в src/indexer/queue.js): очередь длинная, ночь конечная,
 	// и недоделанным должно остаться позавчерашнее, а не сегодняшнее
 	const pending = db.prepare(`
-		SELECT p.id, p.url, p.file_name, p.source_key, p.status, p.vk_author,
-			p.recheck, p.rounds, p.topics_at
+		SELECT p.id, p.copy_of, p.url, p.file_name, p.source_key, p.status, p.vk_author,
+			p.file_ts, p.recheck, p.rounds, p.topics_at
 		FROM packages p
 		WHERE (p.status IN (${placeholders}) OR p.recheck = 1)${target.where}
 		ORDER BY ${NEWEST_FIRST}
@@ -296,13 +297,19 @@ export async function parsePackages() {
 						? measurePackDurationDetail(xmlBuf, null)
 						: null;
 
+					// Проверка на неиграбельность (одни и те же вопросы / пустые шаблоны)
+					// с точным CRC32-учётом приложенных медиафайлов из оглавления ZIP
+					const unplayable = tooSmall
+						? null
+						: analyzeParsedQuestions(parsed, archive.entries);
+
 					return {
-						parsed, logo, hyx, zeroMediaDuration,
+						parsed, logo, hyx, zeroMediaDuration, unplayable,
 						totalSize: archive.totalSize, steamMeta: archive.steamMeta ?? null, tooSmall,
 					};
 				}));
 
-				const { parsed, logo, hyx, zeroMediaDuration, totalSize, steamMeta, tooSmall } = result;
+				const { parsed, logo, hyx, zeroMediaDuration, unplayable, totalSize, steamMeta, tooSmall } = result;
 
 				if (steamMeta) {
 					updatePackSteamManifest.run(steamMeta.sha1 ?? null, steamMeta.fileSize ?? totalSize, row.id);
@@ -376,6 +383,18 @@ export async function parsePackages() {
 				// второй раз качать content.xml ради того, что уже прочитано,
 				// незачем (см. fetchPrints в src/indexer/backfill.js)
 				storePrints(row.id, parsed.questions);
+
+				// Записываем или снимаем пометку неиграбельности сразу по свежему разбору
+				storeUnplayable(
+					packKey(row),
+					unplayable,
+					unplayableContentKey({
+						source_key: row.source_key,
+						size: totalSize,
+						question_count: parsed.questionCount,
+						file_ts: row.file_ts,
+					}),
+				);
 
 				// У пака без аудио/видео длительность уже посчитана выше — записываем
 				// сразу, чтобы --durations не открывал этот архив повторно

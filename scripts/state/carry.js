@@ -10,7 +10,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import {
-	ASSET, dbPath, force, MARKUP, MARKUP_TABLES, PERSONAL, prevPath, root, SENT, STAGE, TAG, WORK,
+	ASSET, dbPath, force, MARKUP, MARKUP_TABLES, PACK_KEY_TABLES, PERSONAL, prevPath, root, SENT, STAGE, TAG, WORK,
 } from './config.js';
 import { run, sqlPath } from './shelf.js';
 
@@ -188,6 +188,49 @@ export function carryMarkup(from, into) {
 				JOIN main.packages m ON m.source_key = sp.source_key${refJoin}
 				WHERE st."${part.at}" IS NOT NULL
 				ON CONFLICT (package_id) DO UPDATE SET ${set}
+				WHERE "${part.table}"."${part.at}" IS NULL OR excluded."${part.at}" > "${part.table}"."${part.at}"
+			`).run();
+
+			db.exec('COMMIT');
+
+			const moved = Number(changes);
+
+			if (moved > 0) {
+				done.push({ name: part.name, moved });
+			}
+		}
+
+		// Таблицы с ключом pack_key (например, pack_unplayable): сливаются напрямую
+		// по pack_key, побеждает более свежая отметка времени.
+		for (const part of PACK_KEY_TABLES) {
+			const shape = shapeOf('src', part.table);
+
+			if (!shape) {
+				continue;
+			}
+
+			if (!shapeOf('main', part.table)) {
+				db.exec(shape);
+			}
+
+			const hereTable = columnsOf(db, 'main', part.table);
+			const thereTable = columnsOf(db, 'src', part.table);
+			const shared = part.columns.filter(column => hereTable.includes(column) && thereTable.includes(column));
+
+			if (!shared.includes(part.at) || !hereTable.includes('pack_key') || !thereTable.includes('pack_key')) {
+				continue;
+			}
+
+			const list = ['pack_key', ...shared].map(column => `"${column}"`).join(', ');
+			const set = shared.map(column => `"${column}" = excluded."${column}"`).join(', ');
+
+			db.exec('BEGIN');
+
+			const { changes } = db.prepare(`
+				INSERT INTO main."${part.table}" (${list})
+				SELECT ${list} FROM src."${part.table}"
+				WHERE "${part.at}" IS NOT NULL
+				ON CONFLICT (pack_key) DO UPDATE SET ${set}
 				WHERE "${part.table}"."${part.at}" IS NULL OR excluded."${part.at}" > "${part.table}"."${part.at}"
 			`).run();
 

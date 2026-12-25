@@ -6,6 +6,7 @@
 import { jsonOrDefault } from './keys.js';
 import { estimatePlayDuration } from './pack-duration.js';
 import { DURATION_BUCKETS } from './buckets.js';
+import { canonicalThemeKey } from './theme-search.js';
 
 /** Запасная оценка секунды-на-вопрос, если длительность конкретного пака ещё не померили. */
 export const FALLBACK_SECONDS_PER_QUESTION = 20;
@@ -176,6 +177,86 @@ function addSpecialStat(specialTotals, row) {
 	const explicit = Number(row.special_count);
 
 	return Number.isFinite(explicit) && explicit > added ? explicit : added;
+}
+
+/**
+ * Дополнительные срезы профиля для режима «Сравнить со мной» на /stats (D1):
+ * длительность (в ключах /stats.json), эпохи (десятилетия) и частые темы.
+ */
+export function computeCompareExtras(facts, durationsMap = null) {
+	const durationBuckets = { '<30': 0, '30-60': 0, '60-90': 0, '90-120': 0, '120-180': 0, '180+': 0 };
+	const decades = {};
+	let decadesTotal = 0;
+	let durMeasured = 0;
+	let durMinSum = 0;
+	const themeCounts = new Map();
+
+	for (const row of facts) {
+		const { playSeconds } = resolvePackDuration(row, durationsMap);
+		if (playSeconds > 0) {
+			const mins = playSeconds / 60;
+			durMeasured++;
+			durMinSum += mins;
+			const key = mins < 30 ? '<30'
+				: mins < 60 ? '30-60'
+				: mins < 90 ? '60-90'
+				: mins < 120 ? '90-120'
+				: mins < 180 ? '120-180'
+				: '180+';
+			durationBuckets[key]++;
+		}
+
+		const decList = row.decades ? jsonOrDefault(row.decades, []) : [];
+		if (Array.isArray(decList) && decList.length > 0 && Number(row.decade_coverage) >= 0.3) {
+			for (const item of decList) {
+				const dKey = Number(item?.key);
+				const q = Number(item?.questions) || 0;
+				if (Number.isFinite(dKey) && q > 0) {
+					decades[dKey] = (decades[dKey] ?? 0) + q;
+					decadesTotal += q;
+				}
+			}
+		}
+
+		if (row.rounds) {
+			const rounds = jsonOrDefault(row.rounds, null);
+			if (Array.isArray(rounds)) {
+				const seenInPack = new Set();
+				for (const rd of rounds) {
+					for (const th of rd?.themes ?? []) {
+						const rawName = typeof th === 'string' ? th : th?.name;
+						if (!rawName) continue;
+						const cKey = canonicalThemeKey(rawName);
+						if (!cKey || cKey.length < 2 || seenInPack.has(cKey)) continue;
+						seenInPack.add(cKey);
+						themeCounts.set(cKey, (themeCounts.get(cKey) ?? 0) + 1);
+					}
+				}
+			}
+		}
+	}
+
+	const roundedDecades = {};
+	for (const [k, v] of Object.entries(decades)) {
+		roundedDecades[k] = Math.round(v);
+	}
+
+	const topThemes = {};
+	const sortedThemes = [...themeCounts.entries()]
+		.sort((a, b) => b[1] - a[1])
+		.slice(0, 160);
+	for (const [k, cnt] of sortedThemes) {
+		topThemes[k] = cnt;
+	}
+
+	return {
+		durationBuckets,
+		durationMeasured: durMeasured,
+		avgPlayMin: durMeasured > 0 ? Math.round(durMinSum / durMeasured) : null,
+		decades: roundedDecades,
+		decadesTotal: Math.round(decadesTotal),
+		topThemes,
+	};
 }
 
 /**

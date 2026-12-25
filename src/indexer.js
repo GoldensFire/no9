@@ -117,6 +117,7 @@ import { mergeAuthors } from './indexer/authors.js';
 import { normalizeVkAccounts } from './indexer/accounts.js';
 import { markCopies } from './indexer/copies.js';
 import { checkPlagiarism } from './indexer/plagiarism.js';
+import { refreshCommonQuestions } from './indexer/common-questions.js';
 import { syncPlagiarismDetails } from './indexer/plagiarism-details.js';
 import { recalcAll } from './indexer/recalc.js';
 import { fetchSubjectIcons } from './indexer/subject-icons.js';
@@ -275,6 +276,7 @@ const RUNNERS = {
 	authors: mergeAuthors,
 	copies: markCopies,
 	plagiarism: checkPlagiarism,
+	commonq: refreshCommonQuestions,
 	plagdetails: syncPlagiarismDetails,
 	recalc: recalcAll,
 	subicons: fetchSubjectIcons,

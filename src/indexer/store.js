@@ -415,6 +415,70 @@ export function storeFormats(packageId, formats) {
 	updateFormats.run(packageId, JSON.stringify(formats), Date.now());
 }
 
+const upsertUnplayableStmt = db.prepare(`
+	INSERT INTO pack_unplayable (
+		pack_key, state, reason, question_count, unique_questions,
+		dup_questions, empty_questions, max_same, content_key, checked_at
+	)
+	VALUES (?, 'unplayable', ?, ?, ?, ?, ?, ?, ?, ?)
+	ON CONFLICT (pack_key) DO UPDATE SET
+		state = 'unplayable',
+		reason = excluded.reason,
+		question_count = excluded.question_count,
+		unique_questions = excluded.unique_questions,
+		dup_questions = excluded.dup_questions,
+		empty_questions = excluded.empty_questions,
+		max_same = excluded.max_same,
+		content_key = excluded.content_key,
+		checked_at = excluded.checked_at
+`);
+
+const deleteAutoUnplayableStmt = db.prepare(`
+	DELETE FROM pack_unplayable
+	WHERE pack_key = ? AND (manual_state IS NULL OR manual_state = '')
+`);
+
+const clearAutoUnplayableWithManualStmt = db.prepare(`
+	UPDATE pack_unplayable
+	SET state = 'ok', reason = '', question_count = 0, unique_questions = 0,
+		dup_questions = 0, empty_questions = 0, max_same = 0,
+		content_key = ?, checked_at = ?
+	WHERE pack_key = ? AND manual_state IS NOT NULL AND manual_state <> ''
+`);
+
+/**
+ * Записать или снять автоматический вердикт неиграбельности пака (pack_unplayable).
+ * Ручные решения админа (manual_*) не затираются; при перезаливе файла обновляется
+ * content_key, по которому устаревшее ручное решение перестаёт действовать.
+ */
+export function storeUnplayable(key, verdict, contentKey = null) {
+	const packKeyStr = String(key ?? '');
+
+	if (!packKeyStr) {
+		return;
+	}
+
+	const now = Date.now();
+
+	if (verdict && verdict.state === 'unplayable') {
+		upsertUnplayableStmt.run(
+			packKeyStr,
+			verdict.reason,
+			verdict.questionCount ?? 0,
+			verdict.uniqueQuestions ?? 0,
+			verdict.dupQuestions ?? 0,
+			verdict.emptyQuestions ?? 0,
+			verdict.maxSame ?? 0,
+			contentKey,
+			now,
+		);
+		return;
+	}
+
+	deleteAutoUnplayableStmt.run(packKeyStr);
+	clearAutoUnplayableWithManualStmt.run(contentKey, now, packKeyStr);
+}
+
 export const upsertStats = db.prepare(`
 	INSERT INTO stats (package_id, started_games, completed_games, shown, answered, correct, wrong,
 		right_percent, take_percent, level, found, updated_at, themes)

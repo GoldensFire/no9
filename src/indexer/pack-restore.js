@@ -67,6 +67,11 @@ export function readVerifiedAccountLinks(database = db) {
 
 	if (tables.has('users')) {
 		const cols = new Set(database.prepare('PRAGMA table_info(users)').all().map(c => c.name));
+		if (cols.has('vk_id')) {
+			for (const row of database.prepare('SELECT id, vk_id FROM users WHERE vk_id IS NOT NULL').all()) {
+				add(vkToUsers, row.vk_id, row.id);
+			}
+		}
 		if (cols.has('steam_id')) {
 			for (const row of database.prepare('SELECT id, steam_id FROM users WHERE steam_id IS NOT NULL').all()) {
 				add(steamToUsers, row.steam_id, row.id);

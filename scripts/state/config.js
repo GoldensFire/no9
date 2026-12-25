@@ -174,5 +174,19 @@ export const MARKUP_TABLES = [
  */
 export const SENT = ['indexnow_sent', 'recrawl_sent'];
 
+/** Таблицы с ключом pack_key и отметкой checked_at, переносимые при слиянии полки. */
+export const PACK_KEY_TABLES = [
+	{
+		name: 'неиграбельные паки',
+		table: 'pack_unplayable',
+		at: 'checked_at',
+		columns: [
+			'state', 'reason', 'question_count', 'unique_questions',
+			'dup_questions', 'empty_questions', 'max_same', 'content_key', 'checked_at',
+			'manual_state', 'manual_reason', 'manual_by', 'manual_at', 'manual_content_key',
+		],
+	},
+];
+
 export const command = process.argv[2] ?? 'status';
 export const force = process.argv.includes('--force');

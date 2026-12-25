@@ -277,6 +277,31 @@ export function createYoutubeGemini({ apiKey = config.youtubeGeminiKey || config
 		};
 	}
 
+	async function probeKeyHealth(model) {
+		try {
+			const r = await fetch(`${config.geminiEndpoint}/models/${model}:generateContent`, {
+				method: 'POST',
+				headers: {
+					'Content-Type': 'application/json',
+					'x-goog-api-key': apiKey,
+				},
+				body: JSON.stringify({
+					contents: [{ role: 'user', parts: [{ text: 'ok' }] }],
+					generationConfig: { maxOutputTokens: 4, temperature: 0 },
+				}),
+				signal: AbortSignal.timeout(15_000),
+			});
+			if (r.status === 401 || r.status === 403) {
+				return { alive: false, status: r.status };
+			}
+			// 200, 429, 503 — ключ принят проектом (не заблокирован)
+			return { alive: true, status: r.status };
+		} catch {
+			// Сетевой сбой на пробе не означает блокировку ключа
+			return { alive: true, status: 0 };
+		}
+	}
+
 	/**
 	 * Проверить батч срезов одного YouTube-видео.
 	 * @param {string} videoId
@@ -297,11 +322,18 @@ export function createYoutubeGemini({ apiKey = config.youtubeGeminiKey || config
 			} catch (err) {
 				const status = err.status || 0;
 
-				// 403 на YouTube URL — приватное/удалённое/live видео, а не битый ключ
+				// 403 на YouTube URL — обычно unlisted/приватное/18+/удалённое видео, а не битый ключ.
+				// После MAX_CONSECUTIVE_403 разных видео подряд проверяем здоровье самого ключа
+				// лёгким текстовым запросом: если ключ жив, не роняем прогон ложным KeyBlockedError.
 				if (status === 403) {
 					consecutive403Videos.add(videoId);
 					if (consecutive403Videos.size >= MAX_CONSECUTIVE_403) {
-						throw new KeyBlockedError(`5 разных видео подряд дали 403 — похоже, ключ/проект заблокирован: ${err.message}`);
+						const health = await probeKeyHealth(model);
+						if (!health.alive) {
+							throw new KeyBlockedError(`5 разных видео подряд дали 403 и проверка ключа вернула ${health.status}: ${err.message}`);
+						}
+						log(`  [gemini] ${consecutive403Videos.size} видео подряд вернули 403, но ключ жив (проба HTTP ${health.status || 'ok'}) — продолжаю`);
+						consecutive403Videos.clear();
 					}
 					throw new VideoAccessError(err.message);
 				}
