@@ -599,7 +599,7 @@ export const PLAYER_FORMAT_DEFS = [
 		rule: 'Сыграно кинопаков с носителем «Сериалы» (доля ≥ 25% или ≥ 10 вопросов)',
 		thresholds: [3, 10, 25, 60],
 		icon: 'tv',
-		huntUrl: '/?topic=movies&form=series&hidePlayed=1',
+		huntUrl: '/?topic=movies&hidePlayed=1',
 	},
 ];
 

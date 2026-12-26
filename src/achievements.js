@@ -249,9 +249,15 @@ function packHolidays(row) {
 }
 
 function packLangCode(row) {
-	const raw = String(row.language_ai || row.language || '').trim().toLowerCase().slice(0, 2);
+	const full = String(row.language_ai || row.language || '').trim().toLowerCase();
 
-	if (!raw || raw === 'un' || !/^[a-z]{2}$/.test(raw)) {
+	if (!full || full === 'other' || full === 'unknown' || full === 'und') {
+		return '';
+	}
+
+	const raw = full.slice(0, 2);
+
+	if (!raw || raw === 'un' || raw === 'ot' || !/^[a-z]{2}$/.test(raw)) {
 		return '';
 	}
 

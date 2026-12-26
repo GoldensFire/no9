@@ -5,9 +5,35 @@
 // не входят.
 
 import { settings } from './settings.js';
+import { PACK_KEY_SQL } from './keys.js';
 
 /** Допустимые коды причин неиграбельности. */
 export const UNPLAYABLE_REASONS = new Set(['same_questions', 'empty_questions', 'manual']);
+
+/**
+ * Эффективное состояние неиграбельности: ручное решение (manual_state) сильнее
+ * автопрогона, пока файл пака не перезалит (manual_content_key совпадает с content_key).
+ */
+export const UNPLAYABLE_ACTIVE_SQL = `(
+	CASE
+		WHEN pu.manual_state IS NOT NULL AND pu.manual_state <> ''
+			AND (pu.manual_content_key IS NULL OR pu.content_key IS NULL OR pu.manual_content_key = pu.content_key)
+			THEN pu.manual_state = 'unplayable'
+		ELSE pu.state = 'unplayable'
+	END
+)`;
+
+/** Условие скрытия неиграбельных паков в библиотеке и статистике по умолчанию. */
+export const HIDE_UNPLAYABLE_SQL = `NOT EXISTS (
+	SELECT 1 FROM pack_unplayable pu
+	WHERE pu.pack_key = ${PACK_KEY_SQL} AND ${UNPLAYABLE_ACTIVE_SQL}
+)`;
+
+/** Админский отбор «Только неиграбельные». */
+export const ONLY_UNPLAYABLE_SQL = `EXISTS (
+	SELECT 1 FROM pack_unplayable pu
+	WHERE pu.pack_key = ${PACK_KEY_SQL} AND ${UNPLAYABLE_ACTIVE_SQL}
+)`;
 
 /**
  * Строка, приведённая к скелету (как в src/plagiarism.js): нижний регистр,

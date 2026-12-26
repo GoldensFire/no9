@@ -28,6 +28,7 @@ import { estimatePlayDuration } from './pack-duration.js';
 import { packSlug, subjectSlug } from './slug.js';
 import { logoUrl, thumbName } from './logo.js';
 import { groupSubjects, subjectKey } from './subject.js';
+import { HIDE_UNPLAYABLE_SQL } from './unplayable.js';
 import {
 	computeRoundCurveAndThemeRecords, computeFormats,
 	computeAuthorsAndSeries, computeCitedRecords, enrichCommunity,
@@ -535,8 +536,10 @@ function feedScope(acc, pack, recentCutoff) {
 	// Язык
 	acc.languages.set(pack.lang, (acc.languages.get(pack.lang) ?? 0) + 1);
 
-	// Предметы («Паки про одно»)
-	if (pack.franchise_top && (pack.franchise_top_share ?? 0) >= settings.subjectPackShare) {
+	// Предметы («Паки про одно»): считаем по тому же срезу, что и /subjects
+	// (играбельные VK-паки с p.url <> ''), чтобы число «Все N тем» и счётчики
+	// на чипах совпадали со страницей /subjects и разделами /subjects/<slug>.
+	if (pack.isVk && pack.franchise_top && (pack.franchise_top_share ?? 0) >= settings.subjectPackShare) {
 		acc.subjectRows.set(pack.franchise_top, (acc.subjectRows.get(pack.franchise_top) ?? 0) + 1);
 	}
 
@@ -1225,7 +1228,7 @@ function finalizeScope(acc, authorCounts, now) {
 		languages,
 		holidays,
 		subjects: {
-			total: subjectSet.size,
+			total: groupedSubjects.length,
 			items: subjects,
 		},
 		decades,
@@ -1272,12 +1275,14 @@ export function computeLibraryStats(db, options = {}) {
 
 	const hasDuration = hasTable(db, 'pack_duration');
 	const hasSteam = hasTable(db, 'pack_steam');
+	const hasUnplayable = hasTable(db, 'pack_unplayable');
+	const unplayableFilter = hasUnplayable ? ` AND ${HIDE_UNPLAYABLE_SQL}` : '';
 
 	// Подсчёт авторов в общей базе одним проходом SQL
 	const authorRowAll = db.prepare(`
 		SELECT COUNT(DISTINCT a.canon_key) AS authors, COUNT(DISTINCT a.author_key) AS signatures
 		FROM pack_authors a JOIN packages p ON p.id = a.package_id
-		WHERE p.status = 'ok'
+		WHERE p.status = 'ok'${unplayableFilter}
 	`).get() ?? { authors: 0, signatures: 0 };
 
 	// Канонические имена авторов для подписей в «Зале рекордов»
@@ -1288,7 +1293,7 @@ export function computeLibraryStats(db, options = {}) {
 		SELECT a.package_id, COALESCE(best.name, a.canon_name, a.author) AS name
 		FROM pack_authors a LEFT JOIN best ON best.k = a.canon_key
 		JOIN packages p ON p.id = a.package_id
-		WHERE p.status = 'ok' AND p.obscene = 0
+		WHERE p.status = 'ok' AND p.obscene = 0${unplayableFilter}
 	`).all()) {
 		if (!authorDisplay.has(row.package_id)) {
 			authorDisplay.set(row.package_id, row.name);
@@ -1343,7 +1348,7 @@ export function computeLibraryStats(db, options = {}) {
 		FROM packages p
 		LEFT JOIN stats s ON s.package_id = p.id
 		${durationJoin}
-		WHERE p.status = 'ok'
+		WHERE p.status = 'ok'${unplayableFilter}
 	`).all();
 
 	const allAcc = createScopeAcc();
