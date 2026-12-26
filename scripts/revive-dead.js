@@ -76,6 +76,13 @@ async function probeVkUrl(url) {
 }
 
 async function main() {
+	const lastIndexed = Number(db.prepare('SELECT MAX(indexed_at) AS m FROM packages').get()?.m ?? 0);
+	const ageDays = lastIndexed > 0 ? (Date.now() - lastIndexed) / 86_400_000 : Infinity;
+
+	if (ageDays > 7) {
+		console.warn(`Внимание: база не обновлялась ${Math.round(ageDays)} дн. — подписи ?hash= у ссылок ВК протухли и живые паки будут выглядеть мёртвыми. Сначала прогоните: node src/indexer.js --steps=vk`);
+	}
+
 	const rows = db.prepare(`
 		SELECT id, name, file_name, url, vk_topic, vk_comment
 		FROM packages

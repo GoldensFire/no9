@@ -24,6 +24,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { config } from '../../config.js';
+import { withFreshUrl } from '../../indexer/pipeline.js';
 import { openRemoteZip } from '../../zip.js';
 import { FOLDERS, mediaMap } from '../media-map.js';
 import { loadUnits, saveUnits, unitsDir } from './store.js';
@@ -203,7 +204,7 @@ export async function collect({ limitPacks = 600, log = console.log } = {}) {
 			let taken = 0;
 
 			try {
-				const archive = await openRemoteZip(row.url);
+				const archive = await withFreshUrl(row, openRemoteZip);
 				const content = archive.find('content.xml');
 
 				if (!content) {

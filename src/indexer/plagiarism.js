@@ -8,7 +8,6 @@ import { config } from '../config.js';
 import { db, jsonOrDefault } from '../db.js';
 import { buildAuthorKey } from '../keys.js';
 import { reviewPlagiarism, PRINTS_VERSION } from '../plagiarism.js';
-import { pullPlagiarismImmunity, readPlagiarismImmunity } from '../../scripts/deploy/immunity.js';
 import { pullSteamAuthorLinks, readSteamAuthorLinks } from '../../scripts/deploy/steam-mod.js';
 import { say } from './progress.js';
 import { queueNote, targetSql } from './queue.js';
@@ -172,77 +171,6 @@ function setTaken(theme, place) {
  * их много, приговоры по всей базе неполны, и знать об этом важнее, чем
  * получить красивое число отмеченных.
  */
-/**
- * Номера паков, которым положен иммунитет от плагиата: все паки хозяина сайта
- * по его подтверждённым страницам ВК, связанным аккаунтам Steam и назначенным
- * подписям (см. scripts/deploy/immunity.js).
- */
-function resolveImmunePackIds(immunity, vkToSteam) {
-	const ids = new Set();
-
-	if (!immunity?.enabled) {
-		return ids;
-	}
-
-	const vkIds = immunity.vkIds ?? [];
-	const steamIds = immunity.steamIds ?? [];
-	const authorKeys = immunity.authorKeys ?? [];
-	const steamCreators = new Set(steamIds);
-
-	if (vkIds.length > 0) {
-		const places = vkIds.map(() => '?').join(', ');
-		const vkUrls = vkIds.map(id => `https://vk.com/id${id}`);
-
-		for (const row of db.prepare(`SELECT DISTINCT package_id AS id FROM pack_authors WHERE canon_account IN (${places})`).all(...vkIds)) {
-			ids.add(row.id);
-		}
-
-		for (const row of db.prepare(`SELECT id FROM packages WHERE status = 'ok' AND TRIM(vk_author_url) IN (${places})`).all(...vkUrls)) {
-			ids.add(row.id);
-		}
-
-		for (const url of vkUrls) {
-			for (const creatorId of vkToSteam.get(url) ?? []) {
-				steamCreators.add(creatorId);
-			}
-		}
-	}
-
-	if (steamIds.length > 0) {
-		const places = steamIds.map(() => '?').join(', ');
-
-		for (const row of db.prepare(`SELECT DISTINCT package_id AS id FROM pack_authors WHERE canon_steam IN (${places})`).all(...steamIds)) {
-			ids.add(row.id);
-		}
-	}
-
-	if (steamCreators.size > 0) {
-		const creatorList = [...steamCreators];
-		const creatorPlaces = creatorList.map(() => '?').join(', ');
-
-		for (const row of db.prepare(`
-			SELECT DISTINCT target_package_id AS id FROM pack_steam
-			WHERE state = 'ok' AND creator_id IN (${creatorPlaces})
-		`).all(...creatorList)) {
-			ids.add(row.id);
-		}
-	}
-
-	if (authorKeys.length > 0) {
-		const places = authorKeys.map(() => '?').join(', ');
-
-		for (const row of db.prepare(`
-			SELECT DISTINCT package_id AS id FROM pack_authors
-			WHERE author_key IN (${places})
-				OR canon_key IN (SELECT canon_key FROM pack_authors WHERE author_key IN (${places}))
-		`).all(...authorKeys, ...authorKeys)) {
-			ids.add(row.id);
-		}
-	}
-
-	return ids;
-}
-
 /** Последний детальный расчёт в текущем запуске (переиспользуется шагом plagdetails). */
 let lastDetailedReview = null;
 
@@ -253,8 +181,8 @@ export function consumeLastDetailedReview() {
 }
 
 /**
- * Посчитать вердикты плагиата по всей живой базе (с учётом связок ВК ↔ Steam
- * и иммунитета). Общая точка для checkPlagiarism, plagiarism-details и локального diff.
+ * Посчитать вердикты плагиата по всей живой базе (с учётом связок ВК ↔ Steam).
+ * Общая точка для checkPlagiarism, plagiarism-details и локального diff.
  */
 export async function computePlagiarismReview({
 	withQuestions = false, pullRemote = true, quiet = false,
@@ -320,13 +248,6 @@ export async function computePlagiarismReview({
 		say('plagiarism', `ручных связок авторов ВК ↔ Steam из D1: ${manualLinks.length}`);
 	}
 
-	const immunity = pullRemote ? await pullPlagiarismImmunity() : readPlagiarismImmunity();
-	const immuneIds = resolveImmunePackIds(immunity, vkToSteam);
-
-	if (!quiet && immuneIds.size > 0) {
-		say('plagiarism', `иммунитет от плагиата включён: истинно оригинальных паков ${immuneIds.size}`);
-	}
-
 	// Отпечатки подшиваются слева: пак, у которого их ещё нет, из счёта
 	// не выпадает — он просто приходит с пустой свёрткой и остаётся ни при чём.
 	// Заодно подтягиваются дата самого раннего живого Steam-дубля (для contentTs),
@@ -345,7 +266,7 @@ export async function computePlagiarismReview({
 		WHERE p.status IN ('ok', 'staged') ORDER BY p.id
 	`).iterate();
 
-	return reviewPlagiarism(rows, config, { vkToSteam, immuneIds, steamAuthorLinks, withQuestions });
+	return reviewPlagiarism(rows, config, { vkToSteam, steamAuthorLinks, withQuestions });
 }
 
 export async function checkPlagiarism() {

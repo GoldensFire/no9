@@ -1,83 +1,16 @@
 // Read-only загрузка контекста паков из `data/sibase.db` для аудита плагиата (шаг М5):
-// метаданные паков (`toPackMeta`), связки ВК ↔ Steam, ручные связки и иммунитет
-// владельца (без записи в `sibase.db` и без захвата её на блокировку).
+// метаданные паков (`toPackMeta`), связки ВК ↔ Steam и ручные связки
+// (без записи в `sibase.db` и без захвата её на блокировку).
 //
-// Использует ровно те же правила старшинства (`earlier`), авторства (`samePerson`),
-// окна неизвестности (`inTheDark`) и иммунитета, что и `src/indexer/plagiarism.js`.
+// Использует ровно те же правила старшинства (`earlier`), авторства (`samePerson`)
+// и окна неизвестности (`inTheDark`), что и `src/indexer/plagiarism.js`.
 // Только Node (в cf/src/** не импортируется).
 
 import { DatabaseSync } from 'node:sqlite';
 import { config } from '../config.js';
 import { buildAuthorKey, jsonOrDefault } from '../keys.js';
 import { toPackMeta } from '../plagiarism.js';
-import { pullPlagiarismImmunity, readPlagiarismImmunity } from '../../scripts/deploy/immunity.js';
 import { pullSteamAuthorLinks, readSteamAuthorLinks } from '../../scripts/deploy/steam-mod.js';
-
-function resolveImmunePackIds(db, immunity, vkToSteam) {
-	const ids = new Set();
-
-	if (!immunity?.enabled) {
-		return ids;
-	}
-
-	const vkIds = immunity.vkIds ?? [];
-	const steamIds = immunity.steamIds ?? [];
-	const authorKeys = immunity.authorKeys ?? [];
-	const steamCreators = new Set(steamIds);
-
-	if (vkIds.length > 0) {
-		const places = vkIds.map(() => '?').join(', ');
-		const vkUrls = vkIds.map(id => `https://vk.com/id${id}`);
-
-		for (const row of db.prepare(`SELECT DISTINCT package_id AS id FROM pack_authors WHERE canon_account IN (${places})`).all(...vkIds)) {
-			ids.add(row.id);
-		}
-
-		for (const row of db.prepare(`SELECT id FROM packages WHERE status = 'ok' AND TRIM(vk_author_url) IN (${places})`).all(...vkUrls)) {
-			ids.add(row.id);
-		}
-
-		for (const url of vkUrls) {
-			for (const creatorId of vkToSteam.get(url) ?? []) {
-				steamCreators.add(creatorId);
-			}
-		}
-	}
-
-	if (steamIds.length > 0) {
-		const places = steamIds.map(() => '?').join(', ');
-
-		for (const row of db.prepare(`SELECT DISTINCT package_id AS id FROM pack_authors WHERE canon_steam IN (${places})`).all(...steamIds)) {
-			ids.add(row.id);
-		}
-	}
-
-	if (steamCreators.size > 0) {
-		const creatorList = [...steamCreators];
-		const creatorPlaces = creatorList.map(() => '?').join(', ');
-
-		for (const row of db.prepare(`
-			SELECT DISTINCT target_package_id AS id FROM pack_steam
-			WHERE state = 'ok' AND creator_id IN (${creatorPlaces})
-		`).all(...creatorList)) {
-			ids.add(row.id);
-		}
-	}
-
-	if (authorKeys.length > 0) {
-		const places = authorKeys.map(() => '?').join(', ');
-
-		for (const row of db.prepare(`
-			SELECT DISTINCT package_id AS id FROM pack_authors
-			WHERE author_key IN (${places})
-				OR canon_key IN (SELECT canon_key FROM pack_authors WHERE author_key IN (${places}))
-		`).all(...authorKeys, ...authorKeys)) {
-			ids.add(row.id);
-		}
-	}
-
-	return ids;
-}
 
 /**
  * Прочитать названия тем пака из `packages.rounds` в виде Map<`${round}:${theme}`, string>.
@@ -162,8 +95,7 @@ export async function loadAuditPackMetas({ packIds = null, pullRemote = false } 
 			}
 		}
 
-		const immunity = pullRemote ? await pullPlagiarismImmunity() : readPlagiarismImmunity();
-		const immuneIds = resolveImmunePackIds(db, immunity, vkToSteam);
+		const immuneIds = new Set();
 
 		const cleanIds = Array.isArray(packIds) && packIds.length > 0
 			? [...new Set(packIds.map(n => Math.trunc(Number(n))).filter(n => Number.isFinite(n) && n > 0))]

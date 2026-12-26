@@ -7,14 +7,17 @@
 // Команды:
 //   node --no-warnings scripts/plagiarism-audit.js status
 //   node --no-warnings scripts/plagiarism-audit.js media [--packs=...] [--hamming=6] [--cluster=3]
-//   node --no-warnings scripts/plagiarism-audit.js extract [--packs=...] [--limit=100] [--minutes=60] [--force]
+//   node --no-warnings scripts/plagiarism-audit.js extract [--packs=...] [--limit=100] [--minutes=60] [--concurrency=10] [--force]
 //   node --no-warnings scripts/plagiarism-audit.js embed [--packs=...] [--limit=500] [--minutes=60] [--key=main|mod]
 //   node --no-warnings scripts/plagiarism-audit.js candidates [--packs=...] [--cosine=0.90]
 //   node --no-warnings scripts/plagiarism-audit.js verify [--packs=...] [--limit=200] [--threshold=0.90] [--key=main|mod]
+//   node --no-warnings scripts/plagiarism-audit.js export-colab [--out=data/colab-texts.jsonl.gz] [--packs=...]
+//   node --no-warnings scripts/plagiarism-audit.js import-colab --pairs=data/colab-pairs.tsv.gz [--vectors=data/colab-vectors.bin.gz] [--model=...] [--cosine=0.90]
 //   node --no-warnings scripts/plagiarism-audit.js run [--packs=...] [--limit=50] [--minutes=60] [--key=main|mod]
 //   node --no-warnings scripts/plagiarism-audit.js report [--limit=100] [--out=report.md]
 
 import { openAuditStore } from '../src/plagiarism/audit-store.js';
+import { DEFAULT_COLAB_EXPORT, exportTextsForColab, importColabResults } from '../src/plagiarism/colab-bridge.js';
 import { MEDIA_AUDIT_DEFAULTS, runMediaPlagiarismAudit } from '../src/plagiarism/media-audit.js';
 import { runExtractTexts, TEXT_EXTRACT_DEFAULTS } from '../src/plagiarism/text-extract.js';
 import {
@@ -38,7 +41,10 @@ function parseArgs(argv) {
 		minCosine: SEMANTIC_DEFAULTS.minCosine,
 		threshold: SEMANTIC_DEFAULTS.verifyThreshold,
 		minLen: TEXT_EXTRACT_DEFAULTS.minSkeletonLen,
+		concurrency: TEXT_EXTRACT_DEFAULTS.concurrency,
 		outPath: null,
+		pairsPath: null,
+		vectorsPath: null,
 	};
 
 	for (const arg of argv.slice(argv[0] === command ? 1 : 0)) {
@@ -64,8 +70,14 @@ function parseArgs(argv) {
 			opts.threshold = Math.max(0.5, Math.min(0.999, Number(arg.slice(12)) || 0.90));
 		} else if (arg.startsWith('--min-len=')) {
 			opts.minLen = Math.max(15, Math.trunc(Number(arg.slice(10)) || 45));
+		} else if (arg.startsWith('--concurrency=')) {
+			opts.concurrency = Math.max(1, Math.min(32, Math.trunc(Number(arg.slice(14)) || TEXT_EXTRACT_DEFAULTS.concurrency)));
 		} else if (arg.startsWith('--out=')) {
 			opts.outPath = arg.slice(6).trim() || null;
+		} else if (arg.startsWith('--pairs=')) {
+			opts.pairsPath = arg.slice(8).trim() || null;
+		} else if (arg.startsWith('--vectors=')) {
+			opts.vectorsPath = arg.slice(10).trim() || null;
 		}
 	}
 
@@ -107,6 +119,7 @@ async function main() {
 			limit: opts.limit,
 			minutes: opts.minutes,
 			force: opts.force,
+			concurrency: opts.concurrency,
 			minSkeletonLen: opts.minLen,
 		});
 		return;
@@ -173,6 +186,25 @@ async function main() {
 			minutes: opts.minutes,
 			threshold: opts.threshold,
 			keyMode: opts.keyMode,
+		});
+		return;
+	}
+
+	if (opts.command === 'export-colab') {
+		await exportTextsForColab({
+			outPath: opts.outPath || DEFAULT_COLAB_EXPORT,
+			packIds: opts.packIds,
+		});
+		return;
+	}
+
+	if (opts.command === 'import-colab') {
+		await importColabResults({
+			pairsPath: opts.pairsPath,
+			vectorsPath: opts.vectorsPath,
+			model: opts.model,
+			minCosine: opts.minCosine,
+			packIds: opts.packIds,
 		});
 		return;
 	}

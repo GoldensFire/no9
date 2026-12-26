@@ -68,6 +68,7 @@ import { config } from '../src/config.js';
 import { STRONGEST_MODEL } from '../src/gemini-models.js';
 import { pullPendingRescans, markRescans } from './deploy/rescan.js';
 import { purgeVpsCache } from './deploy/d1.js';
+import { captureMonthlySnapshotSync } from './backfill-author-ranks.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const vpsLocal = process.argv.includes('--vps-local')
@@ -621,6 +622,17 @@ if (!onlyFresh) {
 }
 
 say(`База собрана за ${minutes()} мин.`);
+
+if (!onlyFresh) {
+	try {
+		const snap = captureMonthlySnapshotSync(config.dbPath, { monthly: true });
+		if (!snap.skipped) {
+			say(`Снят ежемесячный снимок рейтинга авторов за ${snap.day} (${snap.total} авт.).`);
+		}
+	} catch (err) {
+		say(`Не удалось снять снимок рейтинга авторов: ${err?.message || err}`);
+	}
+}
 
 if (vpsLocal) {
 	// Прямой режим на VPS: единая SQLite уже обновлена на месте — досчитываем

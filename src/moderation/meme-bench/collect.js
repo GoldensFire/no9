@@ -20,6 +20,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { DatabaseSync } from 'node:sqlite';
 import { config } from '../../config.js';
+import { withFreshUrl } from '../../indexer/pipeline.js';
 import { openRemoteZip } from '../../zip.js';
 import { FOLDERS, mediaMap } from '../media-map.js';
 import {
@@ -267,7 +268,7 @@ export async function collectMeme({ log = console.log } = {}) {
 				let archive;
 
 				try {
-					archive = await openRemoteZip(row.url);
+					archive = await withFreshUrl(row, openRemoteZip);
 				} catch (error) {
 					log(`  #${packId} ${row.name}: не открылся (${String(error.message).slice(0, 90)})`);
 					continue;

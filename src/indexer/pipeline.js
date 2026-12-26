@@ -6,6 +6,7 @@
 // свойство самого устройства обхода: разбор берёт паки, которые обход ВК ещё
 // только находит, статистика и модель — те, что разбор ещё только разбирает.
 
+import { config } from '../config.js';
 import { db } from '../db.js';
 import { DeadLinkError, openRemoteZip, StaleLinkError } from '../zip.js';
 import { hasVkUserToken, refreshDocumentUrl } from '../vkapi.js';
@@ -172,6 +173,73 @@ export async function retryNetwork(action, attempts = 3) {
 const vkStaleHits = new Map();
 const VK_STALE_LIMIT = 2;
 
+const SITE_URL = (process.env.VPS_URL || 'https://firepacks.net').replace(/\/+$/, '');
+const IS_VPS_LOCAL = Boolean(process.env.VPS_DB_PATH);
+let siteRefreshFails = 0;
+
+/**
+ * Достать свежую подписанную ссылку ВК у живого сайта (/pack/{id}/download).
+ *
+ * Подпись `?hash=...` у ссылок ВК живёт 1–2 недели. На самом VPS ночной
+ * полный обход обновляет все 11+ тыс. ссылок каждую ночь, а локальная копия
+ * `data/sibase.db` со временем протухает — при этом `docs.getById` чужие
+ * документы не отдаёт. Вместо ложной `DeadLinkError` на протухшем `hash`
+ * локальный запуск берёт свежий 302 Location с сайта, проверяет, что ключ
+ * документа (`doc<owner>_<id>`) тот же самый, и сохраняет ссылку в базу.
+ */
+async function refreshUrlFromSite(row) {
+	if (IS_VPS_LOCAL || siteRefreshFails >= 3) {
+		return null;
+	}
+
+	const id = Number(row?.id);
+	const key = /^doc-?\d+_\d+$/.test(String(row?.source_key ?? ''))
+		? String(row.source_key)
+		: (/\/(doc-?\d+_\d+)(?:[/?#]|$)/.exec(String(row?.url ?? ''))?.[1] ?? '');
+
+	if (!Number.isInteger(id) || id <= 0 || !key) {
+		return null;
+	}
+
+	try {
+		const response = await fetch(`${SITE_URL}/pack/${id}/download`, {
+			headers: { 'User-Agent': config.userAgent },
+			redirect: 'manual',
+			signal: AbortSignal.timeout(8000),
+		});
+		const location = response.headers.get('location') ?? '';
+		response.body?.cancel?.().catch(() => {});
+
+		if (response.status >= 500) {
+			siteRefreshFails++;
+			return null;
+		}
+
+		siteRefreshFails = 0;
+
+		if (response.status < 300 || response.status >= 400 || !location) {
+			return null;
+		}
+
+		const parsed = new URL(location);
+
+		if (!/(?:^|\.)vk\.(?:com|ru)$/i.test(parsed.hostname)) {
+			return null;
+		}
+
+		const locKey = /^\/(doc-?\d+_\d+)$/.exec(parsed.pathname)?.[1] ?? '';
+
+		if (locKey !== key) {
+			return null;
+		}
+
+		return location;
+	} catch {
+		siteRefreshFails++;
+		return null;
+	}
+}
+
 export async function withFreshUrl(row, action) {
 	const prev = row?.id ? vkStaleHits.get(row.id) : null;
 
@@ -191,13 +259,22 @@ export async function withFreshUrl(row, action) {
 	} catch (error) {
 		const refreshable = error instanceof DeadLinkError || error instanceof StaleLinkError;
 
-		// docs.getById работает только с пользовательским ключом (с сервисным
-		// всегда отвечает VK API 28 — лишний сетевой поход на каждый 502/504)
-		if (refreshable && hasVkUserToken()) {
-			const fresh = await refreshDocumentUrl(row.source_key).catch(() => null);
+		if (refreshable) {
+			// Сначала docs.getById (если есть пользовательский ключ), затем —
+			// живой /pack/{id}/download сайта (на локальной базе с протухшими hash)
+			let fresh = hasVkUserToken()
+				? await refreshDocumentUrl(row.source_key).catch(() => null)
+				: null;
+
+			if (!fresh || fresh === row.url) {
+				fresh = await refreshUrlFromSite(row);
+			}
 
 			if (fresh && fresh !== row.url) {
-				updateUrl.run(fresh, row.id);
+				if (row?.id) {
+					updateUrl.run(fresh, row.id);
+				}
+
 				row.url = fresh;
 				const result = await action(fresh);
 
@@ -242,7 +319,7 @@ export async function withPackArchive(row, action) {
 
 		// Если элемент Мастерской пропал, но у карточки есть живое ВК-зеркало — читаем оттуда
 		if (row.url) {
-			return action(await openRemoteZip(row.url));
+			return withFreshUrl(row, async url => action(await openRemoteZip(url)));
 		}
 
 		throw new SteamGoneError(`для пака ${row.source_key} нет живого манифеста Steam`);

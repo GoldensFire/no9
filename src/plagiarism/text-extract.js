@@ -20,7 +20,7 @@ import { config } from '../config.js';
 import { retryNetwork, withPackArchive } from '../indexer/pipeline.js';
 import { MUTE, questionFingerprint, skeleton } from '../plagiarism.js';
 import { parseContentXml } from '../siq.js';
-import { closeSteamSession } from '../steam/session.js';
+import { closeSteamSession, openSteamPack } from '../steam/session.js';
 import { openAuditStore } from './audit-store.js';
 
 export const TEXT_EXTRACT_DEFAULTS = {
@@ -299,6 +299,28 @@ export async function runExtractTexts({
 
 		log(`[плагиат-текст] извлечение content.xml: ${queue.length} паков (потоков=${concurrency}, мин. скелет=${minSkeletonLen})`);
 
+		// Карта живых Steam-зеркал для ВК-паков (если ВК-ссылка недоступна, читаем content.xml из SteamPipe)
+		const steamMirrors = new Map();
+		for (const m of siDb.prepare(`
+			SELECT target_package_id AS pack_id, steam_id, hcontent
+			FROM pack_steam
+			WHERE state = 'ok' AND target_package_id IS NOT NULL AND hcontent IS NOT NULL AND hcontent <> '0'
+		`).all()) {
+			if (!steamMirrors.has(m.pack_id)) {
+				steamMirrors.set(m.pack_id, { steamId: m.steam_id, hcontent: m.hcontent });
+			}
+		}
+
+		const extractFromArchive = async archive => {
+			const contentEntry = archive.find('content.xml');
+			if (!contentEntry) {
+				throw new Error('в архиве нет content.xml');
+			}
+			const xml = await archive.read(contentEntry);
+			const sizes = archiveMediaSizes(archive);
+			return extractSubstantialTextQuestions(xml, sizes, { minSkeletonLen });
+		};
+
 		const totals = { extracted: 0, failed: 0, totalQuestions: 0, keptQuestions: 0, strippedBoilerplate: 0 };
 		let cursor = 0;
 
@@ -307,15 +329,17 @@ export async function runExtractTexts({
 				const row = queue[cursor++];
 
 				try {
-					const extracted = await retryNetwork(() => withPackArchive(row, async archive => {
-						const contentEntry = archive.find('content.xml');
-						if (!contentEntry) {
-							throw new Error('в архиве нет content.xml');
-						}
-						const xml = await archive.read(contentEntry);
-						const sizes = archiveMediaSizes(archive);
-						return extractSubstantialTextQuestions(xml, sizes, { minSkeletonLen });
-					}));
+					let extracted;
+					const mirror = !String(row.source_key ?? '').startsWith('steam:') ? steamMirrors.get(row.id) : null;
+					try {
+						extracted = await retryNetwork(() => withPackArchive(row, extractFromArchive));
+					} catch (vkErr) {
+						if (!mirror) throw vkErr;
+						extracted = await retryNetwork(async () => {
+							const archive = await openSteamPack(mirror);
+							return extractFromArchive(archive);
+						});
+					}
 
 					auditStore.savePackQuestions(row.id, extracted, extracted.questions);
 					totals.extracted++;

@@ -1,11 +1,7 @@
-// Иммунитет от плагиата для паков хозяина сайта: забрать из D1 состояние
-// переключателя и список его подтверждённых страниц ВК и подписей.
+// Подтверждённые страницы ВК, аккаунты Steam и подписи хозяина сайта.
 //
-// Переключатель живёт в настройках профиля в D1 (user_settings.plagiarism_immunity,
-// см. cf/src/library/preferences.js), а плагиат считается дома и в GitHub Actions
-// по отпечаткам вопросов (src/indexer/plagiarism.js). Устроено так же, как
-// scripts/deploy/hidden.js: перед пересмотром привозим свежее состояние в файл
-// в .wrangler/, а если D1 недоступен — опираемся на последнюю привезённую копию.
+// Используется для опознания своих паков (например, в src/twitch/owner-packs.js).
+// Иммунитет от плагиата убран: `enabled` всегда `false`.
 //
 // Файл отслеживается в git и ездит в Actions: ничего из cf/src/ сюда тащить
 // нельзя (см. .gitignore).
@@ -51,13 +47,13 @@ function readAdminConfig() {
 	}
 }
 
-/** Последняя привезённая копия состояния иммунитета. Нет файла — выключено. */
+/** Последняя привезённая копия привязанных аккаунтов хозяина сайта. */
 export function readPlagiarismImmunity() {
 	try {
 		const parsed = JSON.parse(fs.readFileSync(IMMUNITY_FILE, 'utf8'));
 
 		return {
-			enabled: parsed?.enabled === true,
+			enabled: false,
 			vkIds: Array.isArray(parsed?.vkIds) ? parsed.vkIds.map(String).filter(Boolean) : [],
 			steamIds: Array.isArray(parsed?.steamIds) ? parsed.steamIds.map(String).filter(Boolean) : [],
 			authorKeys: Array.isArray(parsed?.authorKeys) ? parsed.authorKeys.map(String).filter(Boolean) : [],
@@ -110,86 +106,34 @@ export async function pullPlagiarismImmunity() {
 	const fullWhere = buildWhere(true);
 
 	try {
-		admins = await askRows(`
-			SELECT u.id, u.vk_id, u.steam_id, COALESCE(us.plagiarism_immunity, 1) AS immunity
-			FROM users u
-			LEFT JOIN user_settings us ON us.user_id = u.id
-			WHERE ${fullWhere}
-		`);
+		admins = await askRows(`SELECT u.id, u.vk_id, u.steam_id FROM users u WHERE ${fullWhere}`);
 	} catch (error) {
-		// Колонки steam_id или plagiarism_immunity могли ещё не доехать на боевую
-		// базу до ближайшей выкладки: пробуем запасной запрос без них
-		if (/no such column/i.test(error?.message ?? '')) {
+		if (/no such column/i.test(error?.message ?? '') && /steam_id/i.test(error?.message ?? '')) {
+			const legacyWhere = buildWhere(false);
 			try {
-				if (/steam_id/i.test(error?.message ?? '')) {
-					const legacyWhere = buildWhere(false);
-					admins = legacyWhere
-						? await askRows(`
-							SELECT u.id, u.vk_id, NULL AS steam_id, COALESCE(us.plagiarism_immunity, 1) AS immunity
-							FROM users u
-							LEFT JOIN user_settings us ON us.user_id = u.id
-							WHERE ${legacyWhere}
-						`)
-						: [];
-				} else {
-					admins = await askRows(`SELECT u.id, u.vk_id, u.steam_id, 1 AS immunity FROM users u WHERE ${fullWhere}`);
-				}
-			} catch (fallbackError) {
-				if (/no such column/i.test(fallbackError?.message ?? '')) {
-					const legacyWhere = buildWhere(false);
-					try {
-						admins = legacyWhere
-							? await askRows(`SELECT u.id, u.vk_id, NULL AS steam_id, 1 AS immunity FROM users u WHERE ${legacyWhere}`)
-							: [];
-					} catch (lastError) {
-						console.log(`Иммунитет от плагиата наверху прочитать не вышло (${lastError.message}). Беру прежнее состояние.`);
-						return readPlagiarismImmunity();
-					}
-				} else {
-					console.log(`Иммунитет от плагиата наверху прочитать не вышло (${fallbackError.message}). Беру прежнее состояние.`);
-					return readPlagiarismImmunity();
-				}
+				admins = legacyWhere
+					? await askRows(`SELECT u.id, u.vk_id, NULL AS steam_id FROM users u WHERE ${legacyWhere}`)
+					: [];
+			} catch (lastError) {
+				console.log(`Привязки хозяина наверху прочитать не вышло (${lastError.message}). Беру прежнее состояние.`);
+				return readPlagiarismImmunity();
 			}
 		} else {
-			console.log(`Иммунитет от плагиата наверху прочитать не вышло (${error.message}). Беру прежнее состояние.`);
+			console.log(`Привязки хозяина наверху прочитать не вышло (${error.message}). Беру прежнее состояние.`);
 			return readPlagiarismImmunity();
 		}
 	}
 
-	const immuneAdmins = admins.filter(row => Number(row.immunity) === 1);
-	const disabledVk = new Set(
-		admins
-			.filter(row => Number(row.immunity) !== 1 && row.vk_id)
-			.map(row => String(row.vk_id).trim().toLowerCase()),
-	);
-	const disabledSteam = new Set(
-		admins
-			.filter(row => Number(row.immunity) !== 1 && row.steam_id)
-			.map(row => String(row.steam_id).trim().toLowerCase()),
-	);
-
-	const vkIds = new Set();
-	const steamIds = new Set();
+	const vkIds = new Set(vk);
+	const steamIds = new Set(steam);
 	const authorKeys = new Set();
 
-	for (const id of vk) {
-		if (!disabledVk.has(id) && (immuneAdmins.length > 0 || admins.length === 0)) {
-			vkIds.add(id);
-		}
-	}
-
-	for (const id of steam) {
-		if (!disabledSteam.has(id) && (immuneAdmins.length > 0 || admins.length === 0)) {
-			steamIds.add(id);
-		}
-	}
-
-	if (immuneAdmins.length > 0) {
-		const adminIds = immuneAdmins
+	if (admins.length > 0) {
+		const adminIds = admins
 			.map(row => Math.trunc(Number(row.id)))
 			.filter(id => Number.isFinite(id) && id > 0);
 
-		for (const row of immuneAdmins) {
+		for (const row of admins) {
 			if (row.vk_id) {
 				vkIds.add(String(row.vk_id).trim());
 			}
@@ -240,7 +184,7 @@ export async function pullPlagiarismImmunity() {
 	}
 
 	const state = {
-		enabled: vkIds.size > 0 || steamIds.size > 0 || authorKeys.size > 0,
+		enabled: false,
 		vkIds: [...vkIds],
 		steamIds: [...steamIds],
 		authorKeys: [...authorKeys],

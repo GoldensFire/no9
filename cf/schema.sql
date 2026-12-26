@@ -1360,3 +1360,117 @@ CREATE TABLE IF NOT EXISTS library_common_questions (
 
 CREATE INDEX IF NOT EXISTS ix_common_q_rank
 	ON library_common_questions (kind, hidden, obscene, authors_count DESC, packs_count DESC);
+
+-- ————— ежемесячные снимки позиций авторов (/authors) —————
+-- Одна строка — один снимок (обычно 1-е число месяца, UTC, YYYY-MM-DD) и период ('all').
+-- data: построчный TSV «canon_key\tplace_games\tplace_avg\tplace_packs».
+-- Заливка паков эту таблицу не трогает (см. src/author-rank.js, cf/src/library/author-rank-history.js).
+CREATE TABLE IF NOT EXISTS author_rank_snapshots (
+	day TEXT NOT NULL,
+	period TEXT NOT NULL DEFAULT 'all',
+	total INTEGER NOT NULL,
+	data TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	PRIMARY KEY (day, period)
+);
+
+-- ————— собственная компактная телеметрия (cf/src/library/telemetry.js) —————
+--
+-- Никаких сырых логов каждого клика: события схлопываются в памяти по
+-- (day, entity_key) и сбрасываются пачкой раз в 60 секунд (или по порогу ключей).
+-- Питает /admin?tab=analytics, а в дальнейшем — «Кабинет автора», тренды и /stats.
+
+CREATE TABLE IF NOT EXISTS pack_daily_events (
+	day TEXT NOT NULL,
+	pack_id INTEGER NOT NULL,
+	views INTEGER NOT NULL DEFAULT 0,
+	downloads INTEGER NOT NULL DEFAULT 0,
+	plays INTEGER NOT NULL DEFAULT 0,
+	steam_clicks INTEGER NOT NULL DEFAULT 0,
+	details_opens INTEGER NOT NULL DEFAULT 0,
+	shares INTEGER NOT NULL DEFAULT 0,
+	shots INTEGER NOT NULL DEFAULT 0,
+	stream_plays INTEGER NOT NULL DEFAULT 0,
+	stream_own_plays INTEGER NOT NULL DEFAULT 0,
+	src_search INTEGER NOT NULL DEFAULT 0,
+	src_similar INTEGER NOT NULL DEFAULT 0,
+	src_catalog INTEGER NOT NULL DEFAULT 0,
+	src_author INTEGER NOT NULL DEFAULT 0,
+	src_ext INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (day, pack_id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_pack_daily_events_pack ON pack_daily_events (pack_id, day);
+
+CREATE TABLE IF NOT EXISTS pack_event_totals (
+	pack_id INTEGER PRIMARY KEY,
+	views INTEGER NOT NULL DEFAULT 0,
+	downloads INTEGER NOT NULL DEFAULT 0,
+	plays INTEGER NOT NULL DEFAULT 0,
+	steam_clicks INTEGER NOT NULL DEFAULT 0,
+	details_opens INTEGER NOT NULL DEFAULT 0,
+	shares INTEGER NOT NULL DEFAULT 0,
+	shots INTEGER NOT NULL DEFAULT 0,
+	stream_plays INTEGER NOT NULL DEFAULT 0,
+	stream_own_plays INTEGER NOT NULL DEFAULT 0,
+	updated_at INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS stream_daily_events (
+	day TEXT NOT NULL,
+	vod_id TEXT NOT NULL,
+	pack_id INTEGER NOT NULL DEFAULT 0,
+	platform TEXT NOT NULL DEFAULT 'twitch',
+	plays_total INTEGER NOT NULL DEFAULT 0,
+	plays_own_pack INTEGER NOT NULL DEFAULT 0,
+	plays_own_stream INTEGER NOT NULL DEFAULT 0,
+	plays_author_other INTEGER NOT NULL DEFAULT 0,
+	plays_played INTEGER NOT NULL DEFAULT 0,
+	plays_fresh INTEGER NOT NULL DEFAULT 0,
+	plays_guest INTEGER NOT NULL DEFAULT 0,
+	ext_clicks INTEGER NOT NULL DEFAULT 0,
+	embed_ok INTEGER NOT NULL DEFAULT 0,
+	embed_fail INTEGER NOT NULL DEFAULT 0,
+	engaged_60s INTEGER NOT NULL DEFAULT 0,
+	to_pack INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (day, vod_id, pack_id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_stream_daily_events_day ON stream_daily_events (day, platform);
+
+CREATE TABLE IF NOT EXISTS search_daily_stats (
+	day TEXT NOT NULL,
+	query_norm TEXT NOT NULL,
+	searches INTEGER NOT NULL DEFAULT 0,
+	zero_hits INTEGER NOT NULL DEFAULT 0,
+	fuzzy_hits INTEGER NOT NULL DEFAULT 0,
+	results_sum INTEGER NOT NULL DEFAULT 0,
+	steam_off_zero INTEGER NOT NULL DEFAULT 0,
+	clicks_after INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (day, query_norm)
+);
+
+CREATE INDEX IF NOT EXISTS ix_search_daily_stats_day ON search_daily_stats (day);
+
+CREATE TABLE IF NOT EXISTS pack_coactions (
+	pack_a INTEGER NOT NULL,
+	pack_b INTEGER NOT NULL,
+	co_downloads INTEGER NOT NULL DEFAULT 0,
+	co_plays INTEGER NOT NULL DEFAULT 0,
+	last_day TEXT NOT NULL,
+	PRIMARY KEY (pack_a, pack_b)
+);
+
+CREATE INDEX IF NOT EXISTS ix_pack_coactions_b ON pack_coactions (pack_b);
+CREATE INDEX IF NOT EXISTS ix_pack_coactions_day ON pack_coactions (last_day);
+
+CREATE TABLE IF NOT EXISTS filter_daily_stats (
+	day TEXT NOT NULL,
+	dim TEXT NOT NULL,
+	val TEXT NOT NULL,
+	hits INTEGER NOT NULL DEFAULT 0,
+	zero_hits INTEGER NOT NULL DEFAULT 0,
+	PRIMARY KEY (day, dim, val)
+);
+
+CREATE INDEX IF NOT EXISTS ix_filter_daily_stats_day ON filter_daily_stats (day, dim);

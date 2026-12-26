@@ -94,12 +94,17 @@ jobs:
             echo "Релиз moderation-state ещё пуст — начинаем с новой data/moderation.db"
           fi
 
-      - name: Забрать копию базы паков (read-only)
+      - name: Забрать копию базы паков (read-only) и освежить ссылки ВК с VPS
         env:
           GH_TOKEN: ${{ github.token }}
+          VPS_URL: ${{ secrets.VPS_URL }}
+          VPS_INTERNAL_TOKEN: ${{ secrets.VPS_INTERNAL_TOKEN }}
         run: |
           if [ ! -f data/sibase.db ]; then
             node --no-warnings scripts/state.js pull || echo "::warning::Не удалось скачать sibase.db с полки"
+          fi
+          if [ -f data/sibase.db ] && [ -n "$VPS_URL" ] && [ -n "$VPS_INTERNAL_TOKEN" ]; then
+            node --no-warnings scripts/sync-vk-urls.js || echo "::warning::Не удалось освежить ссылки ВК с VPS (сработает fallback /pack/{id}/download)"
           fi
 
       - name: Подсчёт мемности (визуал + аудио)
