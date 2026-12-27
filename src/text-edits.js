@@ -37,7 +37,7 @@ export function missingPlaceholders(oldText, newText) {
 export function normalizeTextEditInput(input) {
 	const oldText = String(input?.oldText ?? '').replace(/\r\n?/g, '\n');
 	const rawNew = String(input?.newText ?? '').replace(/\r\n?/g, '\n');
-	const allowEmpty = input?.allowEmpty === true;
+	const allowEmpty = input?.allowEmpty !== false;
 	const newText = allowEmpty && !rawNew.trim() ? '' : rawNew;
 	const file = input?.file ? String(input.file).trim().replace(/\\/g, '/') : '';
 	const force = input?.force === true;

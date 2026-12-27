@@ -119,7 +119,9 @@ export function tokensLine(model = activeModel(), apiKey = config.geminiKey) {
 	return `токенов за минуту: ${Math.round(spent / 1000)}К из ${Math.round(limit / 1000)}К`;
 }
 
-async function call(path, options = {}, { apiKey = config.geminiKey, timeoutMs = 0 } = {}) {
+const DEFAULT_GEMINI_TIMEOUT_MS = 180_000;
+
+async function call(path, options = {}, { apiKey = config.geminiKey, timeoutMs = DEFAULT_GEMINI_TIMEOUT_MS } = {}) {
 	if (!apiKey) {
 		throw new GeminiError('нет ключа: положите его в data/gemini-key.txt или в переменную GEMINI_API_KEY', 0, { fatal: true });
 	}
@@ -314,7 +316,7 @@ async function askOnce(prompt, schema, options = {}) {
 	const data = await call(`models/${model}:generateContent`, {
 		method: 'POST',
 		body: payload,
-	}, { apiKey, timeoutMs: options.timeoutMs ?? 0 });
+	}, { apiKey, timeoutMs: options.timeoutMs ?? DEFAULT_GEMINI_TIMEOUT_MS });
 	const ms = Date.now() - started;
 
 	const usage = data.usageMetadata ?? {};
