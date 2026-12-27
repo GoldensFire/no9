@@ -130,7 +130,12 @@ export function buildQuestionEmbedText(textClean, answer, maxChars = TEXT_EXTRAC
 	const q = String(textClean ?? '').replace(/\s+/g, ' ').trim();
 	const a = String(answer ?? '').replace(/\s+/g, ' ').trim();
 	const full = a ? `Вопрос: ${q}\nОтвет: ${a}` : `Вопрос: ${q}`;
-	return full.length > maxChars ? full.slice(0, maxChars) : full;
+	const sliced = full.length > maxChars ? full.slice(0, maxChars) : full;
+	// Обрезка по UTF-16 code units может рассечь суррогатную пару (эмодзи) пополам,
+	// оставив висячий суррогат \uD800-\uDFFF, на котором падают Rust-токенизаторы.
+	return typeof sliced.toWellFormed === 'function'
+		? sliced.toWellFormed()
+		: sliced.replace(/[\uD800-\uDBFF](?![\uDC00-\uDFFF])|(?<![\uD800-\uDBFF])[\uDC00-\uDFFF]/g, '\uFFFD');
 }
 
 /**

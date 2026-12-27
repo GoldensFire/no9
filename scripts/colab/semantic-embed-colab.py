@@ -97,6 +97,7 @@ def mean_pool(last_hidden_states: torch.Tensor, attention_mask: torch.Tensor) ->
 def load_texts(path: str):
     hashes = []
     texts = []
+    fixed_surrogates = 0
     opener = gzip.open if path.endswith(".gz") else open
     with opener(path, "rt", encoding="utf-8") as f:
         for line in f:
@@ -104,8 +105,14 @@ def load_texts(path: str):
             if not line:
                 continue
             obj = json.loads(line)
+            raw_t = str(obj["t"] or "")
+            clean_t = raw_t.encode("utf-8", errors="replace").decode("utf-8")
+            if clean_t != raw_t:
+                fixed_surrogates += 1
             hashes.append(obj["h"])
-            texts.append(obj["t"])
+            texts.append(clean_t)
+    if fixed_surrogates:
+        print(f"[init] sanitized {fixed_surrogates} strings with lone UTF-16 surrogates", flush=True)
     return hashes, texts
 
 
@@ -160,13 +167,25 @@ def compute_embeddings(
     order = sorted(range(n), key=lambda i: len(texts[i]))
     out_arr = None
     out_dim = None
+    resume_from = 0
+
+    part_path = (checkpoint_path + ".partial.npy") if checkpoint_path else None
+    part_meta = (checkpoint_path + ".partial.json") if checkpoint_path else None
+    if part_path and part_meta and os.path.exists(part_path) and os.path.exists(part_meta):
+        pm = json.loads(Path(part_meta).read_text("utf-8"))
+        if pm.get("model_key") == model_key and pm.get("count") == n and pm.get("search_dim") == search_dim:
+            out_arr = np.load(part_path)
+            out_dim = int(out_arr.shape[1])
+            resume_from = int(pm.get("processed", 0))
+            print(f"[embed] resuming from partial checkpoint: {resume_from}/{n} ({100.0 * resume_from / n:.1f}%)", flush=True)
 
     t_start = time.time()
-    processed = 0
+    processed = resume_from
     last_log = t_start
+    last_save = resume_from
 
     with torch.inference_mode():
-        for start in range(0, n, batch_size):
+        for start in range(resume_from, n, batch_size):
             idxs = order[start : start + batch_size]
             batch_texts = [prefix + texts[i] for i in idxs]
             enc = tokenizer(
@@ -198,8 +217,17 @@ def compute_embeddings(
             out_arr[idxs] = emb_fp16
             processed += len(idxs)
             now = time.time()
+            if part_path and (processed - last_save >= 30000):
+                np.save(part_path, out_arr)
+                Path(part_meta).write_text(
+                    json.dumps({"model_key": model_key, "count": n, "search_dim": search_dim, "processed": processed}),
+                    encoding="utf-8",
+                )
+                last_save = processed
+                print(f"[embed] saved partial checkpoint at {processed}/{n}", flush=True)
             if now - last_log >= 15 or processed == n:
-                rate = processed / max(now - t_start, 1e-6)
+                done_now = processed - resume_from
+                rate = done_now / max(now - t_start, 1e-6)
                 eta = (n - processed) / max(rate, 1e-6)
                 print(
                     f"[embed] {processed}/{n} ({100.0 * processed / n:.1f}%) | "
@@ -217,6 +245,9 @@ def compute_embeddings(
             json.dumps({"model_key": model_key, "repo": repo, "count": n, "dim": out_dim, "search_dim": search_dim}),
             encoding="utf-8",
         )
+        for p in (part_path, part_meta):
+            if p and os.path.exists(p):
+                os.remove(p)
         print(f"[embed] saved checkpoint {checkpoint_path} ({out_arr.nbytes / 1e6:.1f} MB)", flush=True)
 
     return out_arr
