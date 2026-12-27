@@ -23,7 +23,10 @@ import {
 	listThemes, computeShares, toPrimary, computeFranchises, computeAreas, computeHolidays,
 	computeOtherKinds, computeGenres, computeForms, computeDecades, computeOrigin,
 } from '../topics.js';
-import { geminiQuotaSpent, geminiReady, noteGeminiFailure, overloadSwitch } from './model.js';
+import {
+	geminiQuotaSpent, geminiReady, geminiTransportDown,
+	noteGeminiFailure, noteGeminiSuccess, overloadSwitch,
+} from './model.js';
 import { reparse, resummary, retopics, upgrade } from './options.js';
 import { drain } from './pipeline.js';
 import { say } from './progress.js';
@@ -212,7 +215,7 @@ export async function refreshTopics() {
 	await drain({
 		step: 'topics',
 		jobs: Math.max(1, config.geminiJobs),
-		stop: () => geminiQuotaSpent,
+		stop: () => geminiQuotaSpent || geminiTransportDown,
 		take: () => pending.all(...params),
 		work: async (row, bar) => {
 			const themes = listThemes(row.id, normalizeRounds(row.rounds));
@@ -236,6 +239,7 @@ export async function refreshTopics() {
 				for (let tries = 0; ; tries++) {
 					try {
 						marks = await classifyThemes(themes);
+						noteGeminiSuccess();
 						break;
 					} catch (error) {
 						if (tries >= MODELS.length || !overloadSwitch('topics', error, model)) {
@@ -304,7 +308,7 @@ export async function refreshSummaries() {
 	await drain({
 		step: 'summary',
 		jobs: Math.max(1, config.geminiJobs),
-		stop: () => geminiQuotaSpent,
+		stop: () => geminiQuotaSpent || geminiTransportDown,
 		take: () => pending.all(...params),
 		work: async (row, bar) => {
 			const themes = listThemes(row.id, normalizeRounds(row.rounds));
@@ -322,6 +326,7 @@ export async function refreshSummaries() {
 							about: row.comment_text ?? '',
 							themes,
 						});
+						noteGeminiSuccess();
 						break;
 					} catch (error) {
 						if (tries >= MODELS.length || !overloadSwitch('summary', error, model)) {
@@ -504,7 +509,7 @@ export async function refreshAnalysis() {
 	await drain({
 		step: 'analyze',
 		jobs: Math.max(1, config.geminiJobs),
-		stop: () => geminiQuotaSpent,
+		stop: () => geminiQuotaSpent || geminiTransportDown,
 		take: () => pending.all(...params),
 		group: groupForAnalysis,
 		work: async (rows, bar) => {
@@ -530,6 +535,7 @@ export async function refreshAnalysis() {
 				for (let tries = 0; ; tries++) {
 					try {
 						answers = await ask();
+						noteGeminiSuccess();
 						break;
 					} catch (error) {
 						if (tries >= MODELS.length || !overloadSwitch('analyze', error, model)) {

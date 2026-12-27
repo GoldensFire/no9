@@ -129,6 +129,63 @@ export function isOverloadedError(error) {
 	return error?.status === 503 || /high demand|overloaded|UNAVAILABLE/i.test(String(error?.message ?? ''));
 }
 
+const TRANSPORT_ERROR_CODES = new Set([
+	'ECONNRESET', 'ETIMEDOUT', 'ENOTFOUND', 'ECONNREFUSED', 'EHOSTUNREACH',
+	'ENETUNREACH', 'EPIPE', 'EAI_AGAIN',
+	'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT', 'UND_ERR_SOCKET',
+]);
+
+/** Сетевая ошибка или таймаут транспорта (прокси/соединение), а не ответ API Gemini. */
+export function isTransportError(error) {
+	if (!error) {
+		return false;
+	}
+
+	if (error.transport === true) {
+		return true;
+	}
+
+	if (typeof error.status === 'number' && error.status > 0) {
+		return false;
+	}
+
+	if (error.name === 'TimeoutError' || error.name === 'AbortError') {
+		return true;
+	}
+
+	const code = error.code ?? error.cause?.code ?? '';
+	if (code && TRANSPORT_ERROR_CODES.has(String(code))) {
+		return true;
+	}
+
+	return /fetch failed|aborted due to timeout|timed out|socket hang up|terminated|ECONNRESET|ETIMEDOUT|ENOTFOUND|ECONNREFUSED|EHOSTUNREACH/i
+		.test(String(error.message ?? ''));
+}
+
+let transportErrorStreak = 0;
+let lastTransportErrorMessage = '';
+
+/** Сбросить серию сетевых ошибок при любом полученном HTTP-ответе API. */
+export function recordTransportSuccess() {
+	transportErrorStreak = 0;
+	lastTransportErrorMessage = '';
+}
+
+/** Зафиксировать транспортный отказ (таймаут / обрыв соединения до ответа API). */
+export function recordTransportFailure(error) {
+	transportErrorStreak++;
+	lastTransportErrorMessage = String(error?.message ?? error ?? 'сетевая ошибка').slice(0, 180);
+	return transportErrorStreak;
+}
+
+export function getTransportErrorStreak() {
+	return transportErrorStreak;
+}
+
+export function getLastTransportError() {
+	return lastTransportErrorMessage;
+}
+
 /** Разобрать неуспешный HTTP-ответ Gemini в GeminiError. */
 export function parseGeminiError(status, text) {
 	let message = String(text ?? '').slice(0, 300);

@@ -19,7 +19,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { config } from '../config.js';
 import { jsonOrDefault, packKey } from '../keys.js';
 import { callDecisions, isDecisionDead } from '../gemini/decisions.js';
-import { keyTagOf } from '../gemini/transport.js';
+import { getLastTransportError, getTransportErrorStreak, keyTagOf } from '../gemini/transport.js';
 import { purgeVpsCache } from '../../scripts/deploy/d1.js';
 import { MOD_CONFIG } from './config.js';
 import { MEME_RUBRIC_VERSION, MEME_TEXT_RUBRIC } from './meme-prompt.js';
@@ -33,6 +33,7 @@ const MEME_TEXT_DETECTOR_VER = `mt${MEME_RUBRIC_VERSION}n`;
 const MAX_THEMES_PER_CALL = 120;
 const MAX_SAMPLE_CHARS = 100;
 const REMOTE_SYNC_BATCH = 25;
+const MEME_TEXT_NET_STREAK_LIMIT = 10;
 
 function parseArgs(argv) {
 	const opts = {
@@ -394,6 +395,11 @@ export async function runMemesText(argv = process.argv.slice(2), log = console.l
 				break;
 			}
 
+			if (getTransportErrorStreak() >= MEME_TEXT_NET_STREAK_LIMIT) {
+				log(`[мемы-текст] сеть/прокси Gemini недоступны (${getTransportErrorStreak()} сетевых ошибок подряд: ${getLastTransportError()}) — завершаюсь досрочно.`);
+				break;
+			}
+
 			if (!opts.force && row.existingMeme && row.existingMeme.text_share !== null
 				&& row.existingMeme.text_share !== undefined && Number(row.existingMeme.algo_ver) >= MEME_ALGO_VERSION) {
 				totals.skipped++;
@@ -461,6 +467,10 @@ export async function runMemesText(argv = process.argv.slice(2), log = console.l
 				} else if (res.error) {
 					totals.failed++;
 					log(`  #${row.id} ${packName.slice(0, 42)}: ОШИБКА — ${res.error.slice(0, 120)}`);
+					if (getTransportErrorStreak() >= MEME_TEXT_NET_STREAK_LIMIT) {
+						log(`[мемы-текст] сеть/прокси Gemini недоступны (${getTransportErrorStreak()} сетевых ошибок подряд: ${getLastTransportError()}) — завершаюсь досрочно.`);
+						break;
+					}
 					continue;
 				} else {
 					scoredThemes = res.themes;

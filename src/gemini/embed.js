@@ -8,9 +8,11 @@ import crypto from 'node:crypto';
 import { config } from '../config.js';
 import { jsonOrDefault } from '../keys.js';
 import { TOPICS } from '../names.js';
+import { isTransportError, recordTransportFailure, recordTransportSuccess } from './transport.js';
 
 export const EMBEDDING_MODEL = 'gemini-embedding-2';
 export const EMBEDDING_DIM = 256;
+const EMBED_TIMEOUT_MS = 60_000;
 
 const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 
@@ -104,7 +106,7 @@ export function quantizeEmbedding(values, dim = EMBEDDING_DIM) {
  * Получить пачку эмбеддингов одним запросом `batchEmbedContents` (до 100 текстов).
  * Повторяет при 429/503 с паузой; при фатальном отказе или исчерпании квоты бросает ошибку.
  */
-export async function embedBatch(texts, { model = EMBEDDING_MODEL, dim = EMBEDDING_DIM } = {}) {
+export async function embedBatch(texts, { model = EMBEDDING_MODEL, dim = EMBEDDING_DIM, timeoutMs = EMBED_TIMEOUT_MS } = {}) {
 	if (!config.geminiKey) {
 		const err = new Error('нет ключа Gemini (GEMINI_API_KEY / data/gemini-key.txt)');
 		err.fatal = true;
@@ -145,9 +147,11 @@ export async function embedBatch(texts, { model = EMBEDDING_MODEL, dim = EMBEDDI
 						: null),
 				},
 				body: payload,
+				...(timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
 			});
 
 			const bodyText = await response.text();
+			recordTransportSuccess();
 
 			if (!response.ok) {
 				let msg = bodyText.slice(0, 300);
@@ -210,6 +214,11 @@ export async function embedBatch(texts, { model = EMBEDDING_MODEL, dim = EMBEDDI
 
 			return list.map(entry => quantizeEmbedding(entry?.values, dim));
 		} catch (err) {
+			if (isTransportError(err)) {
+				err.transport = true;
+				recordTransportFailure(err);
+			}
+
 			if (err.fatal) {
 				throw err;
 			}

@@ -11,6 +11,7 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import { hasGemini } from '../src/gemini/api.js';
+import { isTransportError } from '../src/gemini/transport.js';
 import {
 	EMBEDDING_DIM, EMBEDDING_MODEL, buildEmbeddingText, embedBatch, embeddingTextHash,
 } from '../src/gemini/embed.js';
@@ -143,7 +144,7 @@ export async function updateEmbeddingsInDb(dbPath, {
 				});
 			} catch (err) {
 				console.error(`[Эмбеддинги] остановка на пачке ${i}/${target.length}: ${err.message}`);
-				stoppedBy = err.quota ? 'quota' : 'error';
+				stoppedBy = err.quota ? 'quota' : (isTransportError(err) ? 'network' : 'error');
 				break;
 			}
 

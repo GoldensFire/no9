@@ -19,7 +19,9 @@ import path from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { config } from '../config.js';
 import { quotaDay } from '../models.js';
-import { keyTagOf, markLaneDead } from '../gemini/transport.js';
+import {
+	getLastTransportError, getTransportErrorStreak, keyTagOf, markLaneDead,
+} from '../gemini/transport.js';
 import { skeleton } from '../plagiarism.js';
 import { closeSteamSession } from '../steam/session.js';
 import { purgeVpsCache } from '../../scripts/deploy/d1.js';
@@ -42,6 +44,8 @@ import { processPackMemesOnly } from './memes-pack.js';
 import { computePackMemes, computePackVerdict, isFirstPassCandidate, resolveCandidate } from './verdict.js';
 import { openModerationStore } from './store.js';
 import { isPackUpToDate, selectModerationQueue } from './queue.js';
+
+const MOD_NETWORK_STREAK_LIMIT = 10;
 
 function parseArgs(argv) {
 	const opts = {
@@ -789,6 +793,9 @@ async function processPack(row, store, opts, log) {
 
 			const runFlashLane = async () => {
 				for (const batch of chunk(flashQueue, MOD_CONFIG.flashBatchSize)) {
+					if (getTransportErrorStreak() >= MOD_NETWORK_STREAK_LIMIT) {
+						break;
+					}
 					const pickFlash = () => {
 						if (isFlashAvailable(flashPrimary)) return flashPrimary;
 						if (isFlashAvailable(flashSecond)) return flashSecond;
@@ -837,6 +844,9 @@ async function processPack(row, store, opts, log) {
 
 			const runDecisionLane = async () => {
 				for (const batch of chunk(normalForDecision, MOD_CONFIG.decisionBatchSize)) {
+					if (getTransportErrorStreak() >= MOD_NETWORK_STREAK_LIMIT) {
+						break;
+					}
 					if (!isAdultDecisionAvailable()) {
 						// Откат остатка на Flash-Lite, если у decision-2 кончились сутки
 						const fallbackModel = isFlashAvailable(flashPrimary)
@@ -1141,6 +1151,9 @@ async function processPack(row, store, opts, log) {
 
 				if (uncachedMeme.length > 0 && isMemeDecisionAvailable()) {
 					for (const batch of chunk(uncachedMeme, MOD_CONFIG.memeBatchSize)) {
+						if (getTransportErrorStreak() >= MOD_NETWORK_STREAK_LIMIT) {
+							break;
+						}
 						const mRes = await checkDecisionMemeBatch(batch, {
 							onUsage: trackMemeUsage,
 							onVerdict: (item, verdict) => {
@@ -1331,9 +1344,20 @@ export async function run(argv = process.argv.slice(2), log = console.log) {
 			states: {},
 		};
 
+		let stoppedBy = null;
+		let stopReason = null;
+
 		for (const row of queue) {
 			if (Date.now() >= deadline) {
+				stoppedBy = 'timeout';
 				log('[модерация] время запуска вышло — завершаюсь штатно.');
+				break;
+			}
+
+			if (getTransportErrorStreak() >= MOD_NETWORK_STREAK_LIMIT) {
+				stoppedBy = 'network';
+				stopReason = getLastTransportError() || 'сетевые ошибки подряд';
+				log(`[модерация] сеть/прокси Gemini недоступны (${getTransportErrorStreak()} сетевых ошибок подряд: ${stopReason}) — завершаюсь досрочно.`);
 				break;
 			}
 
@@ -1354,13 +1378,28 @@ export async function run(argv = process.argv.slice(2), log = console.log) {
 					totals.states[res.state] = (totals.states[res.state] ?? 0) + 1;
 				}
 
+				if (res.networkBroken || getTransportErrorStreak() >= MOD_NETWORK_STREAK_LIMIT) {
+					stoppedBy = 'network';
+					stopReason = getLastTransportError() || 'сетевые ошибки подряд';
+					log(`[модерация] сеть/прокси Gemini недоступны (${getTransportErrorStreak()} сетевых ошибок подряд: ${stopReason}) — завершаюсь досрочно.`);
+					break;
+				}
+
 				if (res.quotaExhausted) {
+					stoppedBy = 'quota';
 					log('[модерация] суточные квоты моделей модерации исчерпаны — завершаюсь штатно.');
 					break;
 				}
 			} catch (error) {
 				totals.failed++;
 				log(`#${row.id} ${row.name}: ОШИБКА — ${String(error?.message ?? error).slice(0, 140)}`);
+
+				if (getTransportErrorStreak() >= MOD_NETWORK_STREAK_LIMIT) {
+					stoppedBy = 'network';
+					stopReason = getLastTransportError() || String(error?.message ?? error).slice(0, 140);
+					log(`[модерация] сеть/прокси Gemini недоступны (${getTransportErrorStreak()} сетевых ошибок подряд: ${stopReason}) — завершаюсь досрочно.`);
+					break;
+				}
 			}
 		}
 
@@ -1385,6 +1424,8 @@ export async function run(argv = process.argv.slice(2), log = console.log) {
 			day: quotaDay(),
 			finishedAt: Date.now(),
 			elapsedSec: Number(elapsed),
+			...(stoppedBy ? { stoppedBy } : {}),
+			...(stopReason ? { stopReason } : {}),
 			...totals,
 			reviewPacks,
 			quotas: remainders,

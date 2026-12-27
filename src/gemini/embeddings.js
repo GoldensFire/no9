@@ -11,8 +11,8 @@
 import { config } from '../config.js';
 import {
 	buildGeminiHeaders, buildGeminiUrl, holdLaneBack, isOverloadedError,
-	laneDeadReason, laneRequestsMade, markLaneDead, parseGeminiError, sleep,
-	takeLaneTurn,
+	laneDeadReason, laneRequestsMade, markLaneDead, parseGeminiError,
+	recordTransportFailure, recordTransportSuccess, sleep, takeLaneTurn,
 } from './transport.js';
 
 export const EMBEDDING_MODEL = 'gemini-embedding-2';
@@ -157,11 +157,13 @@ export async function embedItems(items, options = {}) {
 				signal: AbortSignal.timeout(timeoutMs),
 			});
 			rawText = await response.text();
+			recordTransportSuccess();
 		} catch (error) {
 			const ms = Date.now() - started;
+			recordTransportFailure(error);
 
-			if (attempt >= maxRetries) {
-				return { error: `сеть: ${error.message}`, ms };
+			if (attempt >= Math.min(2, maxRetries)) {
+				return { error: `сеть: ${error.message}`, transport: true, ms };
 			}
 
 			await sleep(3_000 * attempt);

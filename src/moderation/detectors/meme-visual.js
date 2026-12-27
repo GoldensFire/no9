@@ -19,7 +19,8 @@ import { config } from '../../config.js';
 import { ask } from '../../gemini/api.js';
 import { isDecisionDead } from '../../gemini/decisions.js';
 import {
-	coolLane, isLaneCooling, keyTagOf, laneDeadReason, markLaneDead,
+	coolLane, getTransportErrorStreak, isLaneCooling, keyTagOf,
+	laneDeadReason, markLaneDead,
 } from '../../gemini/transport.js';
 import { MEME_BATCH_SCHEMA, memeBatchParts } from '../meme-prompt.js';
 import { MOD_CONFIG } from '../config.js';
@@ -27,6 +28,7 @@ import { DETECTOR_VERSIONS } from '../version.js';
 import { checkDecisionMemeBatch } from './decision.js';
 
 const OVERLOAD_COOLDOWN_MS = 3 * 60_000;
+const NETWORK_STREAK_LIMIT = 10;
 
 /**
  * Собрать список всех доступных дорожек визуальной мемности.
@@ -234,7 +236,7 @@ export async function checkVisualMemesAllLanes(items, options = {}) {
 
 		const worker = async lane => {
 			while (queue.length > 0) {
-				if (!isLaneAlive(lane)) {
+				if (!isLaneAlive(lane) || getTransportErrorStreak() >= NETWORK_STREAK_LIMIT) {
 					break;
 				}
 
@@ -295,10 +297,17 @@ export async function checkVisualMemesAllLanes(items, options = {}) {
 
 	// Если остались необработанные картинки (например, все Flash-Lite и modKey decision-2
 	// кончились или в 503-охлаждении), добиваем через fallback (включая mainKey decision-2)
-	if (pending.length > 0) {
+	if (pending.length > 0 && getTransportErrorStreak() < NETWORK_STREAK_LIMIT) {
 		await runWave(true);
 	}
 
-	const quotaExhausted = pending.length > 0 && !hasAnyVisualMemeLane();
-	return { verdicts, requests, quotaExhausted, keyTags: buildVisualMemeLanes({ allowMainDecision: true }).map(l => `${keyTagOf(l.apiKey)}:${l.model}`) };
+	const networkBroken = getTransportErrorStreak() >= NETWORK_STREAK_LIMIT;
+	const quotaExhausted = !networkBroken && pending.length > 0 && !hasAnyVisualMemeLane();
+	return {
+		verdicts,
+		requests,
+		quotaExhausted,
+		networkBroken,
+		keyTags: buildVisualMemeLanes({ allowMainDecision: true }).map(l => `${keyTagOf(l.apiKey)}:${l.model}`),
+	};
 }

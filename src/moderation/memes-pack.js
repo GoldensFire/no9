@@ -14,7 +14,7 @@
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
-import { keyTagOf } from '../gemini/transport.js';
+import { getTransportErrorStreak, keyTagOf } from '../gemini/transport.js';
 import { skeleton } from '../plagiarism.js';
 import { MOD_CONFIG, isMemeVisualDetector } from './config.js';
 import { MEME_ALGO_VERSION } from './version.js';
@@ -28,6 +28,7 @@ import { isPackUpToDate } from './queue.js';
 
 const MEME_ONLY_VIDEO_MAX_FRAMES = 8;
 const MEME_ONLY_PREP_JOBS = 4;
+const NETWORK_STREAK_LIMIT = 10;
 
 function findCachedMemeRow(rows) {
 	return rows.find(r => isMemeVisualDetector(r.detector) && r.level !== 'error') ?? null;
@@ -75,6 +76,7 @@ export async function processPackMemesOnly(row, store, opts, log) {
 		cachedHits: 0,
 		fingerprints: 0,
 		quotaExhausted: false,
+		networkBroken: false,
 	};
 
 	const trackUsage = info => {
@@ -460,6 +462,9 @@ export async function processPackMemesOnly(row, store, opts, log) {
 				if (visRes.quotaExhausted) {
 					stats.quotaExhausted = true;
 				}
+				if (visRes.networkBroken) {
+					stats.networkBroken = true;
+				}
 			}
 
 			// 5. Аудио-слой мемности (`gemini-transcribe-1` + `gemini-decision-2`)
@@ -482,7 +487,7 @@ export async function processPackMemesOnly(row, store, opts, log) {
 				quota: false,
 			};
 
-			if (!opts.noAudio && selectedAudioThemes.length > 0) {
+			if (!opts.noAudio && selectedAudioThemes.length > 0 && !stats.networkBroken && getTransportErrorStreak() < NETWORK_STREAK_LIMIT) {
 				const audioGroups = [];
 
 				for (const grp of selectedAudioThemes) {
@@ -519,15 +524,21 @@ export async function processPackMemesOnly(row, store, opts, log) {
 					.map(item => `${item.round}:${item.theme}:${item.question}`),
 			).size;
 
-			// Если на некэшированные картинки кончилась вся квота и ничего не проверили — не сохраняем пустой 0%
-			if (uncachedMeme.length > 0 && memeVerdicts.size === 0 && audioRes.checkedQuestions.size === 0 && stats.quotaExhausted) {
-				log(`#${row.id} ${row.name}: все квоты визуальной мемности исчерпаны до проверки пака — оставляю в очереди`);
+			if (getTransportErrorStreak() >= NETWORK_STREAK_LIMIT) {
+				stats.networkBroken = true;
+			}
+
+			// Если на некэшированные картинки кончилась вся квота или отвалилась сеть/прокси
+			// и ничего не проверили — не сохраняем пустой 0%
+			if (uncachedMeme.length > 0 && memeVerdicts.size === 0 && audioRes.checkedQuestions.size === 0 && (stats.quotaExhausted || stats.networkBroken)) {
+				log(`#${row.id} ${row.name}: ${stats.networkBroken ? 'сеть/прокси Gemini недоступны' : 'все квоты визуальной мемности исчерпаны'} до проверки пака — оставляю в очереди`);
 				return {
 					skipped: true,
 					requests: stats.requests,
 					cachedHits: stats.cachedHits,
 					fingerprints: stats.fingerprints,
-					quotaExhausted: true,
+					quotaExhausted: stats.quotaExhausted,
+					networkBroken: stats.networkBroken,
 				};
 			}
 
@@ -573,6 +584,7 @@ export async function processPackMemesOnly(row, store, opts, log) {
 				cachedHits: stats.cachedHits,
 				fingerprints: stats.fingerprints,
 				quotaExhausted: stats.quotaExhausted,
+				networkBroken: stats.networkBroken,
 			};
 		});
 	} finally {

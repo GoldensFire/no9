@@ -20,6 +20,8 @@ const THIN_GAMES = 5;
  *
  * @returns null, если пак сервису неизвестен
  */
+const STATS_TIMEOUT_MS = 10_000;
+
 async function ask(name, authors) {
 	const query = new URLSearchParams({
 		name,
@@ -29,6 +31,7 @@ async function ask(name, authors) {
 
 	const response = await fetch(`${config.statisticsUri}/api/v1/games/packages/stats?${query}`, {
 		headers: { 'User-Agent': config.userAgent },
+		signal: AbortSignal.timeout(STATS_TIMEOUT_MS),
 	});
 
 	if (response.status === 404) {
@@ -36,7 +39,9 @@ async function ask(name, authors) {
 	}
 
 	if (!response.ok) {
-		throw new Error(`статистика ответила HTTP ${response.status}`);
+		const err = new Error(`статистика ответила HTTP ${response.status}`);
+		err.status = response.status;
+		throw err;
 	}
 
 	return response.json();

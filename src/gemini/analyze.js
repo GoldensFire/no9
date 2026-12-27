@@ -11,6 +11,7 @@
 // размечался бы по-разному в зависимости от того, каким шагом его спросили.
 
 import { ask, GeminiError } from './api.js';
+import { isTransportError } from './transport.js';
 import { SCHEMA, THEME_RULES } from './theme-prompt.js';
 import { classifyThemes, collectMarks, marked } from './themes.js';
 import {
@@ -137,9 +138,10 @@ export async function analyzePack(pack) {
 			split: false,
 		};
 	} catch (error) {
-		// Отвечать нечем — ключ, модель, кончившиеся лимиты или перегрузка: второй заход
-		// получит ровно тот же отказ, только вдвое дороже (и не даст overloadSwitch сменить модель)
-		if (error.fatal === true || error.overloaded === true || themes.length === 0) {
+		// Отвечать нечем — ключ, модель, кончившиеся лимиты, перегрузка или обрыв
+		// сети/таймаут прокси: делить на два запроса бессмысленно — получим тот же
+		// таймаут вдвое дороже и не дадим сработать circuit breaker в model.js
+		if (error.fatal === true || error.overloaded === true || isTransportError(error) || themes.length === 0) {
 			throw error;
 		}
 
@@ -255,9 +257,10 @@ export async function analyzePacks(packs) {
 	try {
 		({ value, queries } = await ask(`${PACKS_INSTRUCTION}\n\n${list.join('\n\n')}`, PACKS_SCHEMA, { search: true }));
 	} catch (error) {
-		// Отвечать нечем — ключ, модель, кончившиеся лимиты или перегрузка: половинки получат
-		// ровно тот же отказ, только вдвое дороже
-		if (error.fatal === true || error.overloaded === true) {
+		// Отвечать нечем — ключ, модель, кончившиеся лимиты, перегрузка или обрыв
+		// сети/таймаут прокси: рекурсивное деление half() на сетевой ошибке
+		// умножает таймауты по дереву (8→4→2→1→split) и вешает пачку на часы
+		if (error.fatal === true || error.overloaded === true || isTransportError(error)) {
 			throw error;
 		}
 

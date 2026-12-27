@@ -136,7 +136,9 @@ data/moderation.db-shm
 data/moderation.db-wal
 
 # Сервер сайта на VPS (адаптер Node.js поверх cf/src/, выкладка кода и прокси
-# исходящих запросов на CF Workers Free): в открытый репозиторий не едут.
+# исходящих запросов на CF Workers / Render / Fastly): в открытый репозиторий не едут.
 scripts/vps/
 scripts/deploy-vps.js
 cf/outbound-relay/
+render/outbound-relay/
+fastly/outbound-relay/

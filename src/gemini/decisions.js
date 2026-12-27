@@ -10,8 +10,8 @@
 import { config } from '../config.js';
 import {
 	buildGeminiHeaders, buildGeminiUrl, holdLaneBack, isOverloadedError,
-	laneDeadReason, laneRequestsMade, markLaneDead, parseGeminiError, sleep,
-	takeLaneTurn,
+	laneDeadReason, laneRequestsMade, markLaneDead, parseGeminiError,
+	recordTransportFailure, recordTransportSuccess, sleep, takeLaneTurn,
 } from './transport.js';
 
 export const DECISION_MODEL = 'gemini-decision-2';
@@ -125,11 +125,13 @@ export async function callDecisions(model, payload, options = {}) {
 				signal: AbortSignal.timeout(timeoutMs),
 			});
 			rawText = await response.text();
+			recordTransportSuccess();
 		} catch (error) {
 			const ms = Date.now() - started;
+			recordTransportFailure(error);
 
-			if (attempt >= Math.min(3, maxRetries)) {
-				return { error: `сеть: ${error.message}`, ms };
+			if (attempt >= Math.min(2, maxRetries)) {
+				return { error: `сеть: ${error.message}`, transport: true, ms };
 			}
 
 			await sleep(3_000 * attempt);

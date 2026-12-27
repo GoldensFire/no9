@@ -8,6 +8,7 @@
 // по три раза.
 
 import { activeModel, hasGemini, useModel } from '../gemini/api.js';
+import { isTransportError } from '../gemini/transport.js';
 import { nextSpareModel, usage, usageLine } from '../models.js';
 import { fallback, fallbackAny } from './options.js';
 import { say } from './progress.js';
@@ -27,6 +28,20 @@ function isFatalGeminiError(error) {
  * вместо того чтобы выяснять то же самое заново на каждом оставшемся паке.
  */
 export let geminiQuotaSpent = false;
+
+/**
+ * Сетевой/прокси предохранитель: после нескольких подряд таймаутов или обрывов
+ * соединения до получения любого HTTP-ответа API останавливаем шаги Gemini,
+ * не помечая при этом суточную квоту исчерпанной.
+ */
+const GEMINI_NET_STREAK_LIMIT = 5;
+let geminiNetStreak = 0;
+export let geminiTransportDown = false;
+
+/** Сбросить счётчик сетевых отказов при любом успешном ответе модели. */
+export function noteGeminiSuccess() {
+	geminiNetStreak = 0;
+}
 
 /**
  * Модели, которые уже отказали в этом запуске (кончились сутки, перегрузка 503
@@ -108,6 +123,21 @@ function switchModel(step, model) {
  * @param {string} model модель, которой отказали
  */
 export function noteGeminiFailure(step, error, model) {
+	if (isTransportError(error)) {
+		geminiNetStreak++;
+
+		if (geminiNetStreak >= GEMINI_NET_STREAK_LIMIT && !geminiTransportDown) {
+			geminiTransportDown = true;
+			say(step, `сеть/прокси Gemini недоступны (${geminiNetStreak} сетевых отказов подряд: ${error.message}) — `
+				+ 'останавливаю разметку, суточная квота не затронута.');
+		}
+
+		return;
+	}
+
+	// Получен осмысленный ответ API (даже с ошибкой) — транспорт жив
+	geminiNetStreak = 0;
+
 	if (!isFatalGeminiError(error)) {
 		return;
 	}
@@ -169,6 +199,11 @@ export function geminiReady(step) {
 
 	if (geminiQuotaSpent) {
 		say(step, 'пропускаю, лимиты Gemini кончились');
+		return false;
+	}
+
+	if (geminiTransportDown) {
+		say(step, 'пропускаю, сеть/прокси Gemini недоступны');
 		return false;
 	}
 

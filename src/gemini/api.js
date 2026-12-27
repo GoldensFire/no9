@@ -21,10 +21,21 @@ import {
 } from '../models.js';
 import {
 	GeminiError, buildGeminiHeaders, buildGeminiUrl, getLane, holdLaneBack,
-	isOverloadedError, laneTokensAround, parseGeminiError, sleep, takeLaneTurn,
+	isOverloadedError, isTransportError, laneTokensAround, parseGeminiError,
+	recordTransportFailure, recordTransportSuccess, sleep, takeLaneTurn,
 } from './transport.js';
 
 export { GeminiError };
+
+let abortCheck = () => false;
+
+/**
+ * Зарегистрировать проверку досрочной остановки ретраев (например, по --minutes).
+ * Регистрируется из src/indexer.js, чтобы избежать циклического импорта с options.js.
+ */
+export function setAbortCheck(fn) {
+	abortCheck = typeof fn === 'function' ? fn : () => false;
+}
 
 /** Есть ли основной ключ разметки. Без него шаг с тематиками пропускается. */
 export function hasGemini() {
@@ -126,16 +137,29 @@ async function call(path, options = {}, { apiKey = config.geminiKey, timeoutMs =
 		throw new GeminiError('нет ключа: положите его в data/gemini-key.txt или в переменную GEMINI_API_KEY', 0, { fatal: true });
 	}
 
-	const response = await fetch(buildGeminiUrl(path), {
-		...options,
-		headers: buildGeminiHeaders(apiKey, {
-			'Content-Type': 'application/json',
-			...options.headers,
-		}),
-		...(timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
-	});
+	let response;
+	let text;
 
-	const text = await response.text();
+	try {
+		response = await fetch(buildGeminiUrl(path), {
+			...options,
+			headers: buildGeminiHeaders(apiKey, {
+				'Content-Type': 'application/json',
+				...options.headers,
+			}),
+			...(timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
+		});
+
+		text = await response.text();
+	} catch (error) {
+		if (isTransportError(error)) {
+			error.transport = true;
+			recordTransportFailure(error);
+		}
+		throw error;
+	}
+
+	recordTransportSuccess();
 
 	if (!response.ok) {
 		throw parseGeminiError(response.status, text);
@@ -372,10 +396,16 @@ export async function ask(prompt, schema, options = {}) {
 	const trackUsage = options.trackUsage ?? (apiKey === config.geminiKey);
 	const maxRetries = options.retries
 		?? (options.longOverloadRetry ? LONG_OVERLOAD_WAITS_MS.length + 1 : config.geminiRetries);
+	const shouldAbort = () => Boolean(options.shouldStop?.() || abortCheck());
 	let lastError = null;
 	let overloadHits = 0;
+	let transportHits = 0;
 
 	for (let attempt = 1; attempt <= maxRetries; attempt++) {
+		if (attempt > 1 && shouldAbort()) {
+			break;
+		}
+
 		try {
 			return await askOnce(prompt, schema, {
 				...options,
@@ -383,6 +413,20 @@ export async function ask(prompt, schema, options = {}) {
 			});
 		} catch (error) {
 			lastError = error;
+
+			if (isTransportError(error)) {
+				error.transport = true;
+				transportHits++;
+
+				// При сетевом таймауте/обрыве прокси не крутим больше 2 попыток и
+				// немедленно выходим, если истёк общий бюджет времени запуска
+				if (shouldAbort() || transportHits >= 2 || attempt >= maxRetries) {
+					throw error;
+				}
+
+				await sleep(Math.min(config.geminiDelayMs * attempt * 2, 10_000));
+				continue;
+			}
 
 			if ((error.status === 400 || error.status === 429) && grounded(options.search)) {
 				if (!searchOff) {
@@ -433,7 +477,7 @@ export async function ask(prompt, schema, options = {}) {
 				const wait = Math.min(error.retryAfterMs ?? config.geminiDelayMs * attempt * 4, MAX_QUOTA_WAIT_MS);
 				holdLaneBack(model, wait, apiKey);
 
-				if (attempt < maxRetries) {
+				if (attempt < maxRetries && !shouldAbort()) {
 					await sleep(wait);
 					continue;
 				}
@@ -451,7 +495,7 @@ export async function ask(prompt, schema, options = {}) {
 				error.overloaded = true;
 				overloadHits++;
 
-				if (attempt < maxRetries) {
+				if (attempt < maxRetries && !shouldAbort()) {
 					const wait = options.longOverloadRetry
 						? LONG_OVERLOAD_WAITS_MS[Math.min(overloadHits - 1, LONG_OVERLOAD_WAITS_MS.length - 1)]
 						: OVERLOAD_WAIT_MS * attempt;
@@ -461,7 +505,7 @@ export async function ask(prompt, schema, options = {}) {
 				continue;
 			}
 
-			if (attempt < maxRetries) {
+			if (attempt < maxRetries && !shouldAbort()) {
 				await sleep(config.geminiDelayMs * attempt * 2);
 			}
 		}
