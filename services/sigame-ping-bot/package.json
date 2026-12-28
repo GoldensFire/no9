@@ -1,0 +1,20 @@
+{
+  "name": "sigame-ping-bot",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Discord-бот контроля пингов ролей и приглашений для сервера SIGame",
+  "scripts": {
+    "start": "node --no-warnings src/index.js",
+    "test": "node --no-warnings --test test/acceptance.test.js"
+  },
+  "engines": {
+    "node": ">=22"
+  },
+  "dependencies": {
+    "discord.js": "^14.18.0",
+    "socks": "^2.8.3",
+    "socks-proxy-agent": "^8.0.5",
+    "undici": "^6.21.1"
+  }
+}

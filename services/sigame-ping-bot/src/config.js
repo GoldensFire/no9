@@ -1,0 +1,161 @@
+// Чтение, нормализация и атомарное сохранение конфигурации sigame-ping-bot.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+const DEFAULT_CONFIG_PATH = path.resolve(__dirname, '..', 'config.default.json');
+
+const SNOWFLAKE_RE = /^\d{17,21}$/;
+const PING_MODES = new Set(['off', 'dry_run', 'live']);
+const DELIVERY_MODES = new Set(['reply', 'webhook']);
+
+function cleanSnowflake(val) {
+	const s = String(val ?? '').trim();
+	return SNOWFLAKE_RE.test(s) ? s : '';
+}
+
+function clampInt(val, min, max, fallback) {
+	const n = Math.trunc(Number(val));
+	if (!Number.isFinite(n)) return fallback;
+	return Math.max(min, Math.min(max, n));
+}
+
+export function loadDefaultConfig() {
+	return JSON.parse(fs.readFileSync(DEFAULT_CONFIG_PATH, 'utf8'));
+}
+
+export function normalizeConfig(raw = {}, base = loadDefaultConfig()) {
+	const pingsIn = raw.pings ?? {};
+	const invitesIn = raw.invites ?? {};
+	const automodIn = raw.automod ?? {};
+	const messagesIn = raw.messages ?? {};
+
+	const mode = PING_MODES.has(pingsIn.mode) ? pingsIn.mode : base.pings.mode;
+	const deliveryMode = DELIVERY_MODES.has(pingsIn.deliveryMode)
+		? pingsIn.deliveryMode
+		: base.pings.deliveryMode;
+
+	const channelsIn = Array.isArray(raw.channels) ? raw.channels : base.channels;
+	const channels = channelsIn
+		.filter(c => c && typeof c === 'object')
+		.slice(0, 50)
+		.map(c => ({
+			id: cleanSnowflake(c.id),
+			name: String(c.name ?? '').trim().slice(0, 100),
+			enabled: c.enabled !== false,
+			requireVoice: Boolean(c.requireVoice),
+			useVoiceCooldown: Boolean(c.useVoiceCooldown),
+		}));
+
+	const rolesIn = Array.isArray(raw.roles) ? raw.roles : base.roles;
+	const roles = rolesIn
+		.filter(r => r && typeof r === 'object')
+		.slice(0, 50)
+		.map(r => ({
+			name: String(r.name ?? '').trim().slice(0, 100),
+			kind: r.kind === 'combo' ? 'combo' : 'game',
+			realRoleId: cleanSnowflake(r.realRoleId),
+			proxyRoleId: cleanSnowflake(r.proxyRoleId),
+			cooldownMin: clampInt(r.cooldownMin, 1, 1440, clampInt(pingsIn.defaultCooldownMin, 1, 1440, 20)),
+			enabled: r.enabled !== false,
+		}));
+
+	const bypassRoleIds = [...new Set(
+		(Array.isArray(raw.bypassRoleIds) ? raw.bypassRoleIds : base.bypassRoleIds)
+			.map(cleanSnowflake)
+			.filter(Boolean),
+	)].slice(0, 20);
+
+	const bypassRoleNames = [...new Set(
+		(Array.isArray(raw.bypassRoleNames) ? raw.bypassRoleNames : base.bypassRoleNames)
+			.map(s => String(s ?? '').trim())
+			.filter(Boolean),
+	)].slice(0, 20);
+
+	const blockedDomains = [...new Set(
+		(Array.isArray(invitesIn.blockedDomains) ? invitesIn.blockedDomains : base.invites.blockedDomains)
+			.map(s => String(s ?? '').trim().toLowerCase().replace(/^https?:\/\//, '').replace(/\/+$/, ''))
+			.filter(Boolean),
+	)].slice(0, 50);
+
+	const messages = { ...base.messages };
+	for (const key of Object.keys(base.messages)) {
+		if (typeof messagesIn[key] === 'string' && messagesIn[key].trim()) {
+			messages[key] = messagesIn[key].trim().slice(0, 500);
+		}
+	}
+
+	return {
+		guildId: cleanSnowflake(raw.guildId ?? base.guildId),
+		pings: {
+			mode,
+			deliveryMode,
+			defaultCooldownMin: clampInt(pingsIn.defaultCooldownMin, 1, 1440, base.pings.defaultCooldownMin),
+			forbidMultiGameRoles: pingsIn.forbidMultiGameRoles !== undefined
+				? Boolean(pingsIn.forbidMultiGameRoles)
+				: base.pings.forbidMultiGameRoles,
+			interRoleCooldownSec: clampInt(pingsIn.interRoleCooldownSec, 0, 3600, base.pings.interRoleCooldownSec),
+			interRoleAppliesToVoice: pingsIn.interRoleAppliesToVoice !== undefined
+				? Boolean(pingsIn.interRoleAppliesToVoice)
+				: base.pings.interRoleAppliesToVoice,
+			noticeDeleteSec: clampInt(pingsIn.noticeDeleteSec, 3, 120, base.pings.noticeDeleteSec),
+			deleteRejected: pingsIn.deleteRejected !== undefined
+				? Boolean(pingsIn.deleteRejected)
+				: base.pings.deleteRejected,
+		},
+		invites: {
+			enabled: invitesIn.enabled !== undefined ? Boolean(invitesIn.enabled) : base.invites.enabled,
+			dryRun: invitesIn.dryRun !== undefined ? Boolean(invitesIn.dryRun) : base.invites.dryRun,
+			blockedDomains,
+		},
+		automod: {
+			ruleId: cleanSnowflake(automodIn.ruleId ?? base.automod.ruleId),
+			ruleName: String(automodIn.ruleName ?? base.automod.ruleName).trim().slice(0, 100) || base.automod.ruleName,
+			customMessage: String(automodIn.customMessage ?? base.automod.customMessage).trim().slice(0, 150) || base.automod.customMessage,
+		},
+		bypassRoleIds,
+		bypassRoleNames,
+		channels,
+		roles,
+		messages,
+	};
+}
+
+export function createConfigStore(configPath) {
+	let current = null;
+
+	function load() {
+		const defaults = loadDefaultConfig();
+		if (fs.existsSync(configPath)) {
+			try {
+				const raw = JSON.parse(fs.readFileSync(configPath, 'utf8'));
+				current = normalizeConfig(raw, defaults);
+				return current;
+			} catch (err) {
+				console.error(`Ошибка чтения ${configPath}, использую дефолт:`, err.message);
+			}
+		}
+		current = normalizeConfig(defaults, defaults);
+		save(current);
+		return current;
+	}
+
+	function save(nextRaw) {
+		const normalized = normalizeConfig(nextRaw, current ?? loadDefaultConfig());
+		fs.mkdirSync(path.dirname(configPath), { recursive: true });
+		const tmp = `${configPath}.tmp.${process.pid}`;
+		fs.writeFileSync(tmp, `${JSON.stringify(normalized, null, 2)}\n`, 'utf8');
+		fs.renameSync(tmp, configPath);
+		current = normalized;
+		return current;
+	}
+
+	function get() {
+		if (!current) load();
+		return current;
+	}
+
+	return { get, load, save };
+}

@@ -1,0 +1,318 @@
+// Хранилище SQLite (встроенный node:sqlite в Node 24, режим WAL).
+// Синхронные операции гарантируют отсутствие race condition при двойных отправках.
+
+import fs from 'node:fs';
+import path from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+const SCHEMA_SQL = `
+CREATE TABLE IF NOT EXISTS cooldowns (
+	scope TEXT NOT NULL,
+	scope_id TEXT NOT NULL,
+	role_id TEXT NOT NULL,
+	last_role_name TEXT NOT NULL DEFAULT '',
+	expires_at INTEGER NOT NULL,
+	triggered_by TEXT NOT NULL,
+	channel_id TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	PRIMARY KEY (scope, scope_id, role_id)
+);
+
+CREATE INDEX IF NOT EXISTS idx_cooldowns_expires ON cooldowns (expires_at);
+
+CREATE TABLE IF NOT EXISTS ping_logs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	ts INTEGER NOT NULL,
+	user_id TEXT NOT NULL,
+	user_tag TEXT NOT NULL DEFAULT '',
+	channel_id TEXT NOT NULL,
+	voice_id TEXT,
+	role_ids TEXT NOT NULL,
+	result TEXT NOT NULL,
+	detail TEXT NOT NULL DEFAULT '',
+	remaining_sec INTEGER,
+	message_id TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_ping_logs_ts ON ping_logs (ts DESC);
+
+CREATE TABLE IF NOT EXISTS invite_logs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	ts INTEGER NOT NULL,
+	user_id TEXT NOT NULL,
+	user_tag TEXT NOT NULL DEFAULT '',
+	channel_id TEXT NOT NULL,
+	invite_code TEXT NOT NULL,
+	target_guild_id TEXT,
+	source TEXT NOT NULL,
+	action TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_invite_logs_ts ON invite_logs (ts DESC);
+`;
+
+export function openBotDb(dbPath) {
+	if (dbPath !== ':memory:') {
+		fs.mkdirSync(path.dirname(dbPath), { recursive: true });
+	}
+	const db = new DatabaseSync(dbPath);
+	db.exec('PRAGMA journal_mode = WAL;');
+	db.exec('PRAGMA synchronous = NORMAL;');
+	db.exec('PRAGMA busy_timeout = 5000;');
+	db.exec(SCHEMA_SQL);
+
+	const stmts = {
+		getCooldown: db.prepare(`
+			SELECT scope, scope_id, role_id, last_role_name, expires_at, triggered_by, channel_id, created_at
+			FROM cooldowns
+			WHERE scope = ? AND scope_id = ? AND role_id = ?
+		`),
+		upsertCooldown: db.prepare(`
+			INSERT INTO cooldowns (scope, scope_id, role_id, last_role_name, expires_at, triggered_by, channel_id, created_at)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(scope, scope_id, role_id) DO UPDATE SET
+				last_role_name = excluded.last_role_name,
+				expires_at = excluded.expires_at,
+				triggered_by = excluded.triggered_by,
+				channel_id = excluded.channel_id,
+				created_at = excluded.created_at
+		`),
+		deleteCooldown: db.prepare(`
+			DELETE FROM cooldowns WHERE scope = ? AND scope_id = ? AND role_id = ?
+		`),
+		deleteAllCooldowns: db.prepare('DELETE FROM cooldowns'),
+		listActiveCooldowns: db.prepare(`
+			SELECT scope, scope_id, role_id, last_role_name, expires_at, triggered_by, channel_id, created_at
+			FROM cooldowns
+			WHERE expires_at > ?
+			ORDER BY expires_at ASC
+		`),
+		pruneCooldowns: db.prepare('DELETE FROM cooldowns WHERE expires_at <= ?'),
+		insertPingLog: db.prepare(`
+			INSERT INTO ping_logs (ts, user_id, user_tag, channel_id, voice_id, role_ids, result, detail, remaining_sec, message_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`),
+		insertInviteLog: db.prepare(`
+			INSERT INTO invite_logs (ts, user_id, user_tag, channel_id, invite_code, target_guild_id, source, action)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`),
+		prunePingLogs: db.prepare('DELETE FROM ping_logs WHERE ts < ?'),
+		pruneInviteLogs: db.prepare('DELETE FROM invite_logs WHERE ts < ?'),
+	};
+
+	function getActiveCooldown(scope, scopeId, roleId, now = Date.now()) {
+		const row = stmts.getCooldown.get(scope, scopeId, roleId);
+		if (!row || Number(row.expires_at) <= now) {
+			return null;
+		}
+		return row;
+	}
+
+	/**
+	 * Атомарно сохраняет набор кулдаунов и возвращает функцию отката
+	 * (на случай, если Discord API вернёт ошибку при отправке сообщения).
+	 */
+	function writeCooldownsAtomic(entries) {
+		const backups = [];
+		db.exec('BEGIN IMMEDIATE');
+		try {
+			for (const entry of entries) {
+				const prev = stmts.getCooldown.get(entry.scope, entry.scopeId, entry.roleId) ?? null;
+				backups.push({
+					scope: entry.scope,
+					scopeId: entry.scopeId,
+					roleId: entry.roleId,
+					prev,
+				});
+				stmts.upsertCooldown.run(
+					entry.scope,
+					entry.scopeId,
+					entry.roleId,
+					entry.lastRoleName ?? '',
+					entry.expiresAt,
+					entry.triggeredBy,
+					entry.channelId,
+					entry.createdAt,
+				);
+			}
+			db.exec('COMMIT');
+		} catch (err) {
+			db.exec('ROLLBACK');
+			throw err;
+		}
+
+		return function rollback() {
+			db.exec('BEGIN IMMEDIATE');
+			try {
+				for (const item of backups) {
+					if (item.prev) {
+						stmts.upsertCooldown.run(
+							item.prev.scope,
+							item.prev.scope_id,
+							item.prev.role_id,
+							item.prev.last_role_name,
+							item.prev.expires_at,
+							item.prev.triggered_by,
+							item.prev.channel_id,
+							item.prev.created_at,
+						);
+					} else {
+						stmts.deleteCooldown.run(item.scope, item.scopeId, item.roleId);
+					}
+				}
+				db.exec('COMMIT');
+			} catch {
+				try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+			}
+		};
+	}
+
+	function listActiveCooldowns(now = Date.now()) {
+		return stmts.listActiveCooldowns.all(now);
+	}
+
+	function clearCooldown({ all = false, scope, scopeId, roleId } = {}) {
+		if (all) {
+			const res = stmts.deleteAllCooldowns.run();
+			return Number(res.changes ?? 0);
+		}
+		if (!scope || !scopeId || !roleId) {
+			return 0;
+		}
+		const res = stmts.deleteCooldown.run(scope, scopeId, roleId);
+		return Number(res.changes ?? 0);
+	}
+
+	function logPing({
+		ts = Date.now(),
+		userId,
+		userTag = '',
+		channelId,
+		voiceId = null,
+		roleIds = [],
+		result,
+		detail = '',
+		remainingSec = null,
+		messageId = null,
+	}) {
+		stmts.insertPingLog.run(
+			ts,
+			String(userId ?? ''),
+			String(userTag ?? ''),
+			String(channelId ?? ''),
+			voiceId ? String(voiceId) : null,
+			JSON.stringify(roleIds),
+			String(result ?? ''),
+			String(detail ?? ''),
+			remainingSec === null || remainingSec === undefined ? null : Math.trunc(Number(remainingSec)),
+			messageId ? String(messageId) : null,
+		);
+	}
+
+	function logInvite({
+		ts = Date.now(),
+		userId,
+		userTag = '',
+		channelId,
+		inviteCode,
+		targetGuildId = null,
+		source = 'create',
+		action = 'deleted',
+	}) {
+		stmts.insertInviteLog.run(
+			ts,
+			String(userId ?? ''),
+			String(userTag ?? ''),
+			String(channelId ?? ''),
+			String(inviteCode ?? ''),
+			targetGuildId ? String(targetGuildId) : null,
+			String(source ?? 'create'),
+			String(action ?? 'deleted'),
+		);
+	}
+
+	function listPingLogs({ result = '', limit = 50, offset = 0 } = {}) {
+		const lim = Math.max(1, Math.min(200, Math.trunc(Number(limit) || 50)));
+		const off = Math.max(0, Math.trunc(Number(offset) || 0));
+		if (result && result !== 'all') {
+			const rows = db.prepare(`
+				SELECT * FROM ping_logs WHERE result = ? ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?
+			`).all(result, lim, off);
+			const total = db.prepare('SELECT COUNT(*) AS n FROM ping_logs WHERE result = ?').get(result)?.n ?? 0;
+			return { rows: rows.map(parsePingLogRow), total: Number(total) };
+		}
+		const rows = db.prepare(`
+			SELECT * FROM ping_logs ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?
+		`).all(lim, off);
+		const total = db.prepare('SELECT COUNT(*) AS n FROM ping_logs').get()?.n ?? 0;
+		return { rows: rows.map(parsePingLogRow), total: Number(total) };
+	}
+
+	function listInviteLogs({ limit = 50, offset = 0 } = {}) {
+		const lim = Math.max(1, Math.min(200, Math.trunc(Number(limit) || 50)));
+		const off = Math.max(0, Math.trunc(Number(offset) || 0));
+		const rows = db.prepare(`
+			SELECT * FROM invite_logs ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?
+		`).all(lim, off);
+		const total = db.prepare('SELECT COUNT(*) AS n FROM invite_logs').get()?.n ?? 0;
+		return { rows, total: Number(total) };
+	}
+
+	function getStats24h(now = Date.now()) {
+		const since = now - 86_400_000;
+		const pingRows = db.prepare(`
+			SELECT result, COUNT(*) AS n FROM ping_logs WHERE ts >= ? GROUP BY result
+		`).all(since);
+		const invitesDeleted = db.prepare(`
+			SELECT COUNT(*) AS n FROM invite_logs WHERE ts >= ? AND action = 'deleted'
+		`).get(since)?.n ?? 0;
+		const pingsByResult = {};
+		for (const r of pingRows) {
+			pingsByResult[r.result] = Number(r.n);
+		}
+		return {
+			pingsByResult,
+			invitesDeleted: Number(invitesDeleted),
+			activeCooldowns: Number(db.prepare('SELECT COUNT(*) AS n FROM cooldowns WHERE expires_at > ?').get(now)?.n ?? 0),
+		};
+	}
+
+	function cleanup(now = Date.now()) {
+		const keepLogsSince = now - 30 * 86_400_000;
+		stmts.pruneCooldowns.run(now);
+		stmts.prunePingLogs.run(keepLogsSince);
+		stmts.pruneInviteLogs.run(keepLogsSince);
+	}
+
+	function close() {
+		db.close();
+	}
+
+	return {
+		db,
+		getActiveCooldown,
+		writeCooldownsAtomic,
+		listActiveCooldowns,
+		clearCooldown,
+		logPing,
+		logInvite,
+		listPingLogs,
+		listInviteLogs,
+		getStats24h,
+		cleanup,
+		close,
+	};
+}
+
+function parsePingLogRow(row) {
+	let roleIds = [];
+	try {
+		roleIds = JSON.parse(row.role_ids || '[]');
+	} catch {
+		roleIds = [];
+	}
+	return {
+		...row,
+		role_ids: roleIds,
+	};
+}

@@ -26,6 +26,7 @@
     "cf:migrate-auth": "node --no-warnings scripts/migrate-auth.js",
     "deploy": "node --no-warnings scripts/deploy-vps.js",
     "deploy:vps": "node --no-warnings scripts/deploy-vps.js",
+    "deploy:discord-bot": "node --no-warnings scripts/deploy-discord-bot.js",
     "vps:dev": "node --no-warnings scripts/vps/server.js",
     "neighbors": "node --no-warnings scripts/build-neighbors.js",
     "embeddings": "node --no-warnings scripts/build-embeddings.js",

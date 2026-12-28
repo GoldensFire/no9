@@ -1,0 +1,85 @@
+{
+  "guildId": "",
+  "pings": {
+    "mode": "dry_run",
+    "deliveryMode": "webhook",
+    "defaultCooldownMin": 20,
+    "forbidMultiGameRoles": true,
+    "interRoleCooldownSec": 60,
+    "interRoleAppliesToVoice": true,
+    "noticeDeleteSec": 15,
+    "deleteRejected": true
+  },
+  "invites": {
+    "enabled": true,
+    "dryRun": false,
+    "blockedDomains": [
+      "dsc.gg",
+      "discord.me",
+      "discord.io",
+      "invite.gg",
+      "discord.li"
+    ]
+  },
+  "automod": {
+    "ruleId": "",
+    "ruleName": "SIGame Ping Guard",
+    "customMessage": "Здесь пинговать игровые роли нельзя."
+  },
+  "bypassRoleIds": [],
+  "bypassRoleNames": [
+    "Автор игры — Владимир Хиль",
+    "Администратор",
+    "Старший модератор",
+    "Модератор"
+  ],
+  "channels": [
+    {
+      "id": "",
+      "name": "🔎поиск-игроков",
+      "enabled": true,
+      "requireVoice": true,
+      "useVoiceCooldown": true
+    },
+    {
+      "id": "",
+      "name": "🔎поиск-игроков-без-дс",
+      "enabled": true,
+      "requireVoice": false,
+      "useVoiceCooldown": false
+    },
+    {
+      "id": "",
+      "name": "🔎заранее-планируемые-паки",
+      "enabled": true,
+      "requireVoice": false,
+      "useVoiceCooldown": false
+    }
+  ],
+  "roles": [
+    { "name": "Ведущий", "kind": "combo", "realRoleId": "", "proxyRoleId": "", "cooldownMin": 20, "enabled": true },
+    { "name": "Солянка", "kind": "game", "realRoleId": "", "proxyRoleId": "", "cooldownMin": 20, "enabled": true },
+    { "name": "Эрудиция", "kind": "game", "realRoleId": "", "proxyRoleId": "", "cooldownMin": 20, "enabled": true },
+    { "name": "Аниме-пак", "kind": "game", "realRoleId": "", "proxyRoleId": "", "cooldownMin": 20, "enabled": true },
+    { "name": "Музпак", "kind": "game", "realRoleId": "", "proxyRoleId": "", "cooldownMin": 20, "enabled": true },
+    { "name": "Игропак", "kind": "game", "realRoleId": "", "proxyRoleId": "", "cooldownMin": 20, "enabled": true },
+    { "name": "Кинопак", "kind": "game", "realRoleId": "", "proxyRoleId": "", "cooldownMin": 20, "enabled": true },
+    { "name": "Мультпак", "kind": "game", "realRoleId": "", "proxyRoleId": "", "cooldownMin": 20, "enabled": true },
+    { "name": "Спортпак", "kind": "game", "realRoleId": "", "proxyRoleId": "", "cooldownMin": 20, "enabled": true },
+    { "name": "Книгапак", "kind": "game", "realRoleId": "", "proxyRoleId": "", "cooldownMin": 20, "enabled": true },
+    { "name": "Бункер", "kind": "game", "realRoleId": "", "proxyRoleId": "", "cooldownMin": 20, "enabled": true },
+    { "name": "AMQ", "kind": "game", "realRoleId": "", "proxyRoleId": "", "cooldownMin": 20, "enabled": true },
+    { "name": "Alias", "kind": "game", "realRoleId": "", "proxyRoleId": "", "cooldownMin": 20, "enabled": true },
+    { "name": "Codenames", "kind": "game", "realRoleId": "", "proxyRoleId": "", "cooldownMin": 20, "enabled": true }
+  ],
+  "messages": {
+    "wrongChannel": "{user}, здесь пинговать игровые роли нельзя.",
+    "multiRole": "{user}, нельзя пинговать несколько игровых ролей одновременно (роль Ведущий можно).",
+    "notInVoice": "{user}, в {channel} пинговать можно только находясь в голосовом канале.",
+    "userCooldown": "{user}, кулдаун на {roles}: {details}.",
+    "voiceCooldown": "{user}, в {voice} кулдаун на {roles}: {details}.",
+    "userInterRoleCooldown": "{user}, нельзя пинговать другую роль так быстро: попробуйте <t:{unix}:R>.",
+    "voiceInterRoleCooldown": "{user}, в {voice} нельзя пинговать другую роль так быстро: попробуйте <t:{unix}:R>.",
+    "foreignInvite": "{user}, приглашения на другие серверы запрещены."
+  }
+}
