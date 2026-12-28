@@ -17,12 +17,15 @@ const VIDEO = `id title lengthSeconds createdAt status viewCount broadcastType g
 
 /** Минимальная длина HIGHLIGHT и UPLOAD (10 мин): отсекает минутные нарезки. */
 export const MIN_NON_ARCHIVE_S = 600;
+/** Минимальная длина законченного ARCHIVE (3 мин): отсекает 0-секундные обрывы трансляций. */
+const MIN_ARCHIVE_S = 180;
 const ALLOWED_TYPES = new Set(['ARCHIVE', 'HIGHLIGHT', 'UPLOAD']);
 
 function isAcceptedVideo(v) {
 	if (!v) return false;
 	if (!ALLOWED_TYPES.has(v.type)) return false;
 	if (v.type !== 'ARCHIVE' && v.length < MIN_NON_ARCHIVE_S) return false;
+	if (v.type === 'ARCHIVE' && v.status !== 'RECORDING' && v.length < MIN_ARCHIVE_S) return false;
 	return true;
 }
 

@@ -739,6 +739,7 @@ function toEntry(row, vkToSteam = null, immuneIds = null, steamAuthorLinks = nul
 	const { byPrint, themeSizes, weights } = decodeForReview(row.prints, row.prints_version ?? 1);
 	return {
 		...toPackMeta(row, vkToSteam, immuneIds, steamAuthorLinks),
+		hidden: row.status === 'hidden',
 		questions: byPrint,
 		themeSizes,
 		weights,
@@ -813,6 +814,14 @@ export function reviewPlagiarism(rows, limits, {
 	const holders = new Map();
 
 	for (const entry of entries) {
+		// Забаненные (status = 'hidden') паки проверяются на плагиат наравне
+		// с живыми — чтобы на их карточке отображался ярлык «Вопросы встречались
+		// раньше», — но сами донорами для живых паков не становятся и счётчик
+		// общих мест не раздувают
+		if (entry.hidden) {
+			continue;
+		}
+
 		for (const fp of entry.questions.keys()) {
 			const known = holders.get(fp);
 
@@ -1178,29 +1187,32 @@ export function reviewPlagiarism(rows, limits, {
 		// Приговор записан — значит, находки настоящие, и вторую их сторону тоже
 		// пора записать. До этой черты выход из витка случается четырежды
 		// (мало своих вопросов, ни одной находки, мало чужих вопросов), и донор,
-		// у которого «взяли» в непризнанной находке, обворованным не считается
-		for (const [donor, mine] of donorThemes) {
-			let victim = taken.get(donor.id);
+		// у которого «взяли» в непризнанной находке, обворованным не считается.
+		// Забаненные паки не вешают на живых доноров пометку «взято у вас»
+		if (!entry.hidden) {
+			for (const [donor, mine] of donorThemes) {
+				let victim = taken.get(donor.id);
 
-			if (!victim) {
-				victim = new Map();
-				taken.set(donor.id, victim);
-			}
+				if (!victim) {
+					victim = new Map();
+					taken.set(donor.id, victim);
+				}
 
-			for (const [key, item] of mine) {
-				const known = victim.get(key) ?? {
-					round: item.round,
-					theme: item.theme,
-					of: donor.themeSizes.get(key) ?? 0,
-					by: [],
-				};
+				for (const [key, item] of mine) {
+					const known = victim.get(key) ?? {
+						round: item.round,
+						theme: item.theme,
+						of: donor.themeSizes.get(key) ?? 0,
+						by: [],
+					};
 
-				// x — сколько раз эти вопросы стоят у взявшего; ставится, только
-				// когда он их повторял
-				known.by.push(item.x > item.n
-					? { id: entry.id, name: entry.name, n: item.n, x: item.x }
-					: { id: entry.id, name: entry.name, n: item.n });
-				victim.set(key, known);
+					// x — сколько раз эти вопросы стоят у взявшего; ставится, только
+					// когда он их повторял
+					known.by.push(item.x > item.n
+						? { id: entry.id, name: entry.name, n: item.n, x: item.x }
+						: { id: entry.id, name: entry.name, n: item.n });
+					victim.set(key, known);
+				}
 			}
 		}
 	}

@@ -35,25 +35,37 @@ export const MAX_FRAMES = 900;
 const PAD = 120;
 
 /** Густое начало игры: шаг, сколько до первого кадра с игрой и после. */
-export const OPENING_STEP = 15;
+export const OPENING_STEP = 10;
 const OPENING_BEFORE = STEP + OPENING_STEP;
-const OPENING_AFTER = 45;
+const OPENING_AFTER = 50;
 /** Не больше стольких начал на запись: марафон из десяти паков — не повод для тысячи кадров. */
-const MAX_OPENINGS = 4;
+const MAX_OPENINGS = 8;
 
 /**
  * Кадры густого начала.
+ *
+ * Игнорируем одиночные случайные кадры с признаком игры во время перерыва
+ * (альт-таб в лобби / настройка OBS), если следом за ними нет продолжения игры:
+ * иначе такие всплески съедали потолок MAX_OPENINGS до начала второго пака.
  *
  * @param {Array<[number, boolean]>} shots [время, видна ли игра] — уже снятые
  */
 export function openings(shots) {
 	const sorted = [...shots].sort((a, b) => a[0] - b[0]);
 	const starts = [];
+	const hasFollowup = idx => {
+		const t0 = sorted[idx][0];
+		for (let j = idx + 1; j < sorted.length && sorted[j][0] - t0 <= 3 * STEP; j++) {
+			if (sorted[j][1]) return true;
+		}
+		return false;
+	};
 	for (let i = 0; i < sorted.length && starts.length < MAX_OPENINGS; i++) {
 		const [t, sign] = sorted[i];
 		if (!sign) continue;
 		const prev = sorted[i - 1];
 		if (prev && prev[1] && t - prev[0] <= 2 * STEP) continue;
+		if (!hasFollowup(i)) continue;
 		starts.push(t);
 	}
 	const out = [];

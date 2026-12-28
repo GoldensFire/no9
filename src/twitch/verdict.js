@@ -40,10 +40,11 @@ export function collectHits(frames) {
 	for (const f of frames) {
 		for (const m of f.matches || []) {
 			let h = hits.get(m.th.id);
-			if (!h) hits.set(m.th.id, h = { th: m.th, first: f.t, last: f.t, frames: 0, kinds: {}, d: m.d, seen: m.seen });
+			if (!h) hits.set(m.th.id, h = { th: m.th, first: f.t, last: f.t, frames: 0, kinds: {}, d: m.d, seen: m.seen, times: [] });
 			h.first = Math.min(h.first, f.t);
 			h.last = Math.max(h.last, f.t);
 			h.frames++;
+			h.times.push(f.t);
 			h.kinds[m.kind] = (h.kinds[m.kind] || 0) + 1;
 			if (m.d < h.d) { h.d = m.d; h.seen = m.seen; }
 		}
@@ -62,13 +63,27 @@ export function collectNames(frames) {
 		for (const n of f.names || []) {
 			for (const key of n.name.packs) {
 				const e = out.get(key);
-				if (!e) out.set(key, { first: f.t, frames: 1, seen: n.seen, d: n.d });
-				else { e.first = Math.min(e.first, f.t); e.frames++; }
+				if (!e) {
+					out.set(key, {
+						first: f.t, frames: 1, seen: n.seen, d: n.d,
+						groups: n.name.groups, L: n.name.L,
+					});
+				} else {
+					e.first = Math.min(e.first, f.t);
+					e.frames++;
+					if (n.d < e.d) { e.d = n.d; e.seen = n.seen; }
+				}
 			}
 		}
 	}
 	return out;
 }
+
+/** Виделась ли тема в структурированном интерфейсе SIGame («Тема, 200» или табло). */
+const isStructuredHit = h => Boolean(h?.kinds?.header || h?.kinds?.board);
+
+/** Опознающий ли это хит: стандартная редкая тема или 7–9-буквенная редкая тема в заголовке/табло. */
+const isDistinctiveHit = h => Boolean(h.th.distinctive || (h.th.structDistinctive && isStructuredHit(h)));
 
 /**
  * @param {Map} hits темы записи (collectHits)
@@ -77,50 +92,139 @@ export function collectNames(frames) {
  *   из незасчитанных (1–2 темы), чтобы глазами подогнать порог
  */
 export function judge(hits, index, names = new Map(), min = MIN_THEMES) {
-	const byPack = new Map(); // ключ → Set(id темы)
+	const byPack = new Map(); // ключ → Set(id опознающих тем)
+	const structByPack = new Map(); // ключ → Set(id тем из header/board)
 	for (const h of hits.values()) {
-		if (!h.th.distinctive) continue;
-		for (const key of h.th.packs) {
-			let s = byPack.get(key);
-			if (!s) byPack.set(key, s = new Set());
-			s.add(h.th.id);
+		if (isDistinctiveHit(h)) {
+			for (const key of h.th.packs) {
+				let s = byPack.get(key);
+				if (!s) byPack.set(key, s = new Set());
+				s.add(h.th.id);
+			}
+		}
+		if (isStructuredHit(h)) {
+			for (const key of h.th.packs) {
+				let s = structByPack.get(key);
+				if (!s) structByPack.set(key, s = new Set());
+				s.add(h.th.id);
+			}
+		}
+	}
+	// Паки с увиденным редким названием, у которых 0 опознающих тем в словаре, но ≥5 тем в header/board
+	for (const key of names.keys()) {
+		if (!byPack.has(key) && (structByPack.get(key)?.size || 0) >= 5) {
+			byPack.set(key, new Set());
 		}
 	}
 
-	const order = (a, b) => b[1].size - a[1].size || index.packs.get(a[0]).id - index.packs.get(b[0]).id;
+	const structHitsFor = (key, fromT, toT) => {
+		const ids = structByPack.get(key);
+		if (!ids) return [];
+		const out = [];
+		for (const id of ids) {
+			const h = hits.get(id);
+			if (!h) continue;
+			const times = Array.isArray(h.times) && h.times.length ? h.times : [h.first, h.last];
+			const inWin = times.filter(t => (fromT == null || t >= fromT) && (toT == null || t <= toT));
+			if (!inWin.length) continue;
+			out.push({ h, winFirst: Math.min(...inWin), winLast: Math.max(...inWin) });
+		}
+		return out;
+	};
+
+	const qualifies = (key, distIds) => {
+		const pack = index.packs.get(key);
+		if (!pack) return false;
+		const distCount = distIds.size;
+		const name = names.get(key);
+
+		if (distCount >= min) return true;
+
+		// Временные границы для проверки структурированных тем этого пака
+		const distHits = [...distIds].map(id => hits.get(id));
+		const dFirst = distHits.length ? Math.min(...distHits.map(h => h.first)) : null;
+		const dLast = distHits.length ? Math.max(...distHits.map(h => h.last)) : null;
+		const nameOk = Boolean(name && (dLast == null || (name.first <= dLast && name.first >= dFirst - 7200)));
+
+		if (nameOk && distCount >= NAME_MIN_THEMES) return true;
+
+		const winFrom = nameOk ? name.first - 120 : (dFirst != null ? dFirst - 5400 : null);
+		const winTo = dLast != null ? dLast + 1800 : (nameOk ? name.first + 9000 : null);
+		const structHits = structHitsFor(key, winFrom, winTo);
+		const totalThemes = Math.max(1, pack.themes || 0);
+		const structShare = structHits.length / totalThemes;
+
+		// 1) Увидели редкое название пака + 1 опознающую тему + ≥4 тем пака в header/board (≥35% пака)
+		if (nameOk && distCount >= 1 && structHits.length >= 4 && structShare >= 0.35) return true;
+
+		// 2) У пака вообще нет опознающих тем в базе (одни общие вроде «Фильмы/Игры/Аниме»),
+		//    но на экране было его уникальное длинное название + ≥5 его тем в header/board (≥50% пака)
+		if (nameOk && distCount === 0 && (pack.distinctiveThemes || 0) === 0
+			&& name.groups === 1 && name.L >= 10 && name.d <= 1
+			&& structHits.length >= 5 && structShare >= 0.5) {
+			return true;
+		}
+
+		// 3) Даже если экран с названием не попал в кадр: ≥2 опознающих темы (включая редкие
+		//    однословные из header/board) + ≥6 тем этого пака в header/board (≥50% всего пака)
+		if (distCount >= 2 && structHits.length >= 6 && structShare >= 0.5) return true;
+
+		return false;
+	};
+
+	const order = (a, b) => b[1].size - a[1].size
+		|| (structByPack.get(b[0])?.size || 0) - (structByPack.get(a[0])?.size || 0)
+		|| index.packs.get(a[0]).id - index.packs.get(b[0]).id;
 	const packs = [];
 	const taken = new Set();
+	const pickedKeys = new Set();
 	for (;;) {
 		const ranked = [...byPack.entries()]
+			.filter(([key]) => !pickedKeys.has(key))
 			.map(([key, s]) => [key, new Set([...s].filter(id => !taken.has(id)))])
-			.filter(([, s]) => s.size)
+			.filter(([key, s]) => s.size > 0 || names.has(key))
 			.sort(order);
-		const need = key => (names.has(key) ? NAME_MIN_THEMES : min);
-		const pick = ranked.find(([key, s]) => s.size >= need(key));
+		const pick = ranked.find(([key, s]) => qualifies(key, s));
 		if (!pick) break;
 		const [key, ids] = pick;
+		pickedKeys.add(key);
 		const own = [...ids].map(id => hits.get(id));
 		// Общие темы того же пака в счёт не шли, но в итог попадают: их видно
 		// на записи, и таймкод от них точнее
 		const all = [...hits.values()].filter(h => h.th.packs.includes(key));
-		const first = Math.min(...own.map(h => h.first));
-		const last = Math.max(...own.map(h => h.last));
-		// Экран с названием — начало игры, если он перед темами этого пака,
-		// а не через полдня после них (повтор того же пака вечером)
 		const name = names.get(key);
-		const nameAt = name && name.first <= last && name.first >= first - 3600 ? name.first : null;
+		const dFirst = own.length ? Math.min(...own.map(h => h.first)) : null;
+		const dLast = own.length ? Math.max(...own.map(h => h.last)) : null;
+		// Экран с названием — начало игры, если он перед темами этого пака
+		// (до 2 часов до финального раунда), а не через полдня после них
+		const nameAt = name && (dLast == null || (name.first <= dLast && name.first >= dFirst - 7200)) ? name.first : null;
+		const structWindow = structHitsFor(
+			key,
+			nameAt != null ? nameAt - 120 : (dFirst != null ? dFirst - 5400 : null),
+			dLast != null ? dLast + 1800 : (nameAt != null ? nameAt + 9000 : null),
+		);
+		const useStructSpan = own.length < min && structWindow.length > 0;
+		const first = useStructSpan
+			? Math.min(...structWindow.map(x => x.winFirst), ...(dFirst != null ? [dFirst] : []))
+			: (own.length ? Math.min(...own.map(h => h.first)) : (nameAt ?? 0));
+		const last = useStructSpan
+			? Math.max(...structWindow.map(x => x.winLast), ...(dLast != null ? [dLast] : []))
+			: (own.length ? Math.max(...own.map(h => h.last)) : (nameAt ?? 0));
 		// Тот, кто делит с победителем его темы и отстал не больше чем на одну, —
 		// повод посмотреть глазами: перезалив, серия, плагиат
-		const rival = ranked.filter(r => r !== pick).find(([, s]) => s.size >= ids.size - 1 && [...s].filter(id => ids.has(id)).length >= s.size / 2);
+		const rival = ids.size > 0
+			? ranked.filter(r => r !== pick).find(([, s]) => s.size >= ids.size - 1 && [...s].filter(id => ids.has(id)).length >= s.size / 2)
+			: null;
+		const reportHits = own.length ? own : structWindow.map(x => x.h);
 		packs.push({
 			key,
 			pack: index.packs.get(key),
-			themes: own.length,
+			themes: own.length || structWindow.length,
 			allThemes: all.length,
 			from: nameAt != null ? Math.min(nameAt, Math.max(0, first - LEAD_S)) : Math.max(0, first - LEAD_S),
 			name: name ? { at: name.first, frames: name.frames, seen: name.seen, d: name.d } : null,
 			to: last,
-			names: own.sort((a, b) => a.first - b.first).map(h => h.th.name),
+			names: reportHits.sort((a, b) => a.first - b.first).map(h => h.th.name),
 			rival: rival ? { key: rival[0], pack: index.packs.get(rival[0]), themes: rival[1].size } : null,
 		});
 		for (const id of ids) taken.add(id);

@@ -109,6 +109,10 @@ export function buildIndexFromRows(rows) {
 		th.nWords = words.length;
 		th.allowed = allowedDist(th.L);
 		th.distinctive = th.groups.size <= MAX_GROUPS && th.L >= 7 && (th.nWords >= 2 || th.L >= 10);
+		// Однословная редкая тема на 7–9 букв («Френдслоп», ≤ 3 паков на всю базу):
+		// в чате может быть шумом, но в структурированном заголовке SIGame («Тема, 200») —
+		// полноценный опознающий признак (verdict.js).
+		th.structDistinctive = th.groups.size <= MAX_GROUPS && th.L >= 7;
 		// Искать в любом месте кадра — только длинные редкие: короткие
 		// по кускам строк совпадают с чем попало (3.5 плана)
 		th.free = th.distinctive && th.L >= 20 && th.nWords >= 3;
@@ -121,6 +125,15 @@ export function buildIndexFromRows(rows) {
 		}
 		th.packs = [...th.packs];
 		th.groups = th.groups.size;
+	}
+
+	for (const pack of packs.values()) pack.distinctiveThemes = 0;
+	for (const th of themes) {
+		if (!th.structDistinctive) continue;
+		for (const key of th.packs) {
+			const pack = packs.get(key);
+			if (pack) pack.distinctiveThemes++;
+		}
 	}
 
 	// Триграммы → номера тем

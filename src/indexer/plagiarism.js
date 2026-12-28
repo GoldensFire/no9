@@ -253,7 +253,7 @@ export async function computePlagiarismReview({
 	// Заодно подтягиваются дата самого раннего живого Steam-дубля (для contentTs),
 	// SteamID64 создателей и канонический ключ единственного автора (для samePerson)
 	const rows = db.prepare(`
-		SELECT p.id, p.name, p.vk_ts, p.file_ts, p.vk_author, p.vk_author_url, p.authors_key,
+		SELECT p.id, p.name, p.status, p.vk_ts, p.file_ts, p.vk_author, p.vk_author_url, p.authors_key,
 			q.prints, COALESCE(q.version, 1) AS prints_version,
 			(SELECT MIN(ps.created_at) FROM pack_steam ps
 				WHERE ps.target_package_id = p.id AND ps.state = 'ok' AND ps.created_at > 0) AS steam_created_at,
@@ -263,7 +263,7 @@ export async function computePlagiarismReview({
 			(SELECT CASE WHEN COUNT(*) = 1 THEN MIN(pa.canon_key) END FROM pack_authors pa
 				WHERE pa.package_id = p.id) AS canon_key
 		FROM packages p LEFT JOIN pack_prints q ON q.package_id = p.id
-		WHERE p.status IN ('ok', 'staged') ORDER BY p.id
+		WHERE p.status IN ('ok', 'staged', 'hidden') ORDER BY p.id
 	`).iterate();
 
 	return reviewPlagiarism(rows, config, { vkToSteam, steamAuthorLinks, withQuestions });
@@ -286,7 +286,7 @@ export async function checkPlagiarism() {
 
 	/** Кому приговор записывается. null — всем; сузить может только `--packs`/`--authors`. */
 	const only = target.where
-		? new Set(db.prepare(`SELECT p.id FROM packages p WHERE p.status IN ('ok', 'staged')${target.where}`)
+		? new Set(db.prepare(`SELECT p.id FROM packages p WHERE p.status IN ('ok', 'staged', 'hidden')${target.where}`)
 			.all(...target.params).map(row => row.id))
 		: null;
 
@@ -299,7 +299,7 @@ export async function checkPlagiarism() {
 	// того, у кого списали
 	const stale = db.prepare(`SELECT COUNT(*) AS c FROM packages p
 		LEFT JOIN pack_prints q ON q.package_id = p.id
-		WHERE p.status IN ('ok', 'staged') AND (p.plagiarism_at IS NULL
+		WHERE p.status IN ('ok', 'staged', 'hidden') AND (p.plagiarism_at IS NULL
 			OR p.plagiarism_at < COALESCE(p.indexed_at, 0)
 			OR p.plagiarism_at < COALESCE(q.parsed_at, 0))${target.where}`)
 		.get(...target.params).c;
@@ -336,7 +336,7 @@ export async function checkPlagiarism() {
 	// Отметка «проверен» всем разом, одним запросом. Проверены-то все — приговор
 	// получают единицы, и заводить на каждый пак по запросу ради одного числа
 	// значило бы одиннадцать тысяч записей вместо одной
-	db.prepare(`UPDATE packages SET plagiarism_at = ? WHERE status IN ('ok', 'staged')${scope}`).run(now, ...target.params);
+	db.prepare(`UPDATE packages SET plagiarism_at = ? WHERE status IN ('ok', 'staged', 'hidden')${scope}`).run(now, ...target.params);
 
 	/**
 	 * Приговор одному паку вместе с метками у его тем — обеими сразу.
