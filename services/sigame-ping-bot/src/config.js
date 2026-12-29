@@ -29,6 +29,7 @@ export function loadDefaultConfig() {
 export function normalizeConfig(raw = {}, base = loadDefaultConfig()) {
 	const pingsIn = raw.pings ?? {};
 	const invitesIn = raw.invites ?? {};
+	const vipIn = raw.vipGuard ?? {};
 	const automodIn = raw.automod ?? {};
 	const messagesIn = raw.messages ?? {};
 
@@ -80,6 +81,12 @@ export function normalizeConfig(raw = {}, base = loadDefaultConfig()) {
 			.filter(Boolean),
 	)].slice(0, 50);
 
+	const protectedUserIds = [...new Set(
+		(Array.isArray(vipIn.protectedUserIds) ? vipIn.protectedUserIds : (base.vipGuard?.protectedUserIds ?? []))
+			.map(cleanSnowflake)
+			.filter(Boolean),
+	)].slice(0, 20);
+
 	const messages = { ...base.messages };
 	for (const key of Object.keys(base.messages)) {
 		if (typeof messagesIn[key] === 'string' && messagesIn[key].trim()) {
@@ -109,6 +116,21 @@ export function normalizeConfig(raw = {}, base = loadDefaultConfig()) {
 			enabled: invitesIn.enabled !== undefined ? Boolean(invitesIn.enabled) : base.invites.enabled,
 			dryRun: invitesIn.dryRun !== undefined ? Boolean(invitesIn.dryRun) : base.invites.dryRun,
 			blockedDomains,
+		},
+		vipGuard: {
+			enabled: vipIn.enabled !== undefined ? Boolean(vipIn.enabled) : (base.vipGuard?.enabled !== false),
+			dryRun: vipIn.dryRun !== undefined ? Boolean(vipIn.dryRun) : Boolean(base.vipGuard?.dryRun),
+			protectedUserIds,
+			cooldownMin: clampInt(vipIn.cooldownMin, 1, 1440, base.vipGuard?.cooldownMin ?? 60),
+			repeatTimeoutMin: clampInt(vipIn.repeatTimeoutMin, 1, 40320, base.vipGuard?.repeatTimeoutMin ?? 15),
+			escalateWindowHours: clampInt(vipIn.escalateWindowHours, 1, 168, base.vipGuard?.escalateWindowHours ?? 24),
+			escalateCount: clampInt(vipIn.escalateCount, 2, 20, base.vipGuard?.escalateCount ?? 3),
+			escalateTimeoutMin: clampInt(vipIn.escalateTimeoutMin, 1, 40320, base.vipGuard?.escalateTimeoutMin ?? 1440),
+			outageTimeoutMin: clampInt(vipIn.outageTimeoutMin, 1, 40320, base.vipGuard?.outageTimeoutMin ?? 60),
+			moderationChannelId: cleanSnowflake(vipIn.moderationChannelId ?? base.vipGuard?.moderationChannelId),
+			noticeDeleteSec: clampInt(vipIn.noticeDeleteSec, 3, 120, base.vipGuard?.noticeDeleteSec ?? 15),
+			warnOnFirst: vipIn.warnOnFirst !== undefined ? Boolean(vipIn.warnOnFirst) : (base.vipGuard?.warnOnFirst !== false),
+			deleteOnRepeat: vipIn.deleteOnRepeat !== undefined ? Boolean(vipIn.deleteOnRepeat) : (base.vipGuard?.deleteOnRepeat !== false),
 		},
 		automod: {
 			ruleId: cleanSnowflake(automodIn.ruleId ?? base.automod.ruleId),

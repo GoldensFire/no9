@@ -21,6 +21,23 @@
       "discord.li"
     ]
   },
+  "vipGuard": {
+    "enabled": true,
+    "dryRun": false,
+    "protectedUserIds": [
+      "334793748384972800"
+    ],
+    "cooldownMin": 60,
+    "repeatTimeoutMin": 15,
+    "escalateWindowHours": 24,
+    "escalateCount": 3,
+    "escalateTimeoutMin": 1440,
+    "outageTimeoutMin": 60,
+    "moderationChannelId": "",
+    "noticeDeleteSec": 15,
+    "warnOnFirst": true,
+    "deleteOnRepeat": true
+  },
   "automod": {
     "ruleId": "",
     "ruleName": "SIGame Ping Guard",
@@ -80,6 +97,11 @@
     "voiceCooldown": "{user}, в {voice} кулдаун на {roles}: {details}.",
     "userInterRoleCooldown": "{user}, нельзя пинговать другую роль так быстро: попробуйте <t:{unix}:R>.",
     "voiceInterRoleCooldown": "{user}, в {voice} нельзя пинговать другую роль так быстро: попробуйте <t:{unix}:R>.",
-    "foreignInvite": "{user}, приглашения на другие серверы запрещены."
+    "foreignInvite": "{user}, приглашения на другие серверы запрещены.",
+    "vipFirstPing": "{user}, пожалуйста, не спамьте упоминаниями разработчика — он читает чат по мере возможности. Повторный пинг до <t:{unix}:t> приведёт к удалению сообщения и таймауту.",
+    "vipRepeatPing": "{user}, вы слишком часто упоминаете разработчика. Сообщение удалено, выдан таймаут на {timeout}.",
+    "vipEscalatePing": "{user}, повторный спам упоминаниями разработчика. Сообщение удалено, выдан таймаут на {timeout}, уведомление передано модераторам.",
+    "vipOutagePing": "{user}, о проблеме с серверами SIGame уже известно — не нужно тегать разработчика. Следите за статусом или нажмите «🔔 Уведомить» в закреплённом сообщении.",
+    "vipOutageRepeatPing": "{user}, о проблеме с серверами SIGame уже известно — не нужно тегать разработчика. Сообщение удалено, выдан таймаут на {timeout}."
   }
 }

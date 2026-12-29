@@ -30,6 +30,7 @@ const STREAM_NODE = `
 	title
 	viewersCount
 	createdAt
+	archiveVideo { id status }
 	broadcaster { login displayName }
 	freeformTags { name }
 `;
@@ -37,6 +38,7 @@ const STREAM_NODE = `
 function toStreamItem(node, game, source) {
 	const login = String(node?.broadcaster?.login || '').trim().toLowerCase();
 	if (!login) return null;
+	const av = node?.archiveVideo;
 	return {
 		id: String(node.id || ''),
 		channel: login,
@@ -45,6 +47,8 @@ function toStreamItem(node, game, source) {
 		game,
 		viewers: Number.isFinite(node.viewersCount) ? node.viewersCount : 0,
 		startedAt: node.createdAt ? Date.parse(node.createdAt) : Date.now(),
+		archiveVideoId: av?.id ? String(av.id) : null,
+		archiveVideoStatus: av?.status ? String(av.status) : null,
 		tags: (node.freeformTags || []).map(t => String(t?.name || '')).filter(Boolean),
 		source,
 	};
@@ -69,11 +73,12 @@ export async function fetchLiveStreams({ includeJustChatting = true, channels = 
 				const d = await gql(`query($l:String!){
 					user(login:$l){
 						login displayName
-						stream { id title viewersCount createdAt game { name } freeformTags { name } }
+						stream { id title viewersCount createdAt archiveVideo { id status } game { name } freeformTags { name } }
 					}
 				}`, { l: login });
 				const u = d?.user;
 				if (u?.stream) {
+					const av = u.stream.archiveVideo;
 					byLogin.set(login, {
 						id: String(u.stream.id || ''),
 						channel: login,
@@ -82,6 +87,8 @@ export async function fetchLiveStreams({ includeJustChatting = true, channels = 
 						game: String(u.stream.game?.name || ''),
 						viewers: Number.isFinite(u.stream.viewersCount) ? u.stream.viewersCount : 0,
 						startedAt: u.stream.createdAt ? Date.parse(u.stream.createdAt) : Date.now(),
+						archiveVideoId: av?.id ? String(av.id) : null,
+						archiveVideoStatus: av?.status ? String(av.status) : null,
 						tags: (u.stream.freeformTags || []).map(t => String(t?.name || '')).filter(Boolean),
 						source: 'manual',
 					});
@@ -329,6 +336,69 @@ export async function grabLiveFrame(login, pngPath) {
 	} finally {
 		fs.rmSync(rawPath, { force: true });
 		fs.rmSync(rgbPath, { force: true });
+	}
+}
+
+/**
+ * Проверить, сохраняет ли канал открытую запись (VOD) текущего эфира на Twitch.
+ *
+ * Twitch возвращает `stream.archiveVideo` (со статусом `RECORDING`) только тогда,
+ * когда у стримера включено «Сохранять прошедшие трансляции» И «Всегда публиковать VOD».
+ * Если VOD включён, дополнительно проверяем usher: статус 403 означает sub-only VOD
+ * (недоступен без подписки → надо записывать вживую).
+ *
+ * @param {string} login логин канала Twitch
+ * @returns {Promise<{ savesVod: boolean|null, access: 'public'|'subonly'|'no_vod'|'unknown', vodId: string|null }>}
+ */
+export async function checkLiveVodAvailability(login) {
+	const clean = String(login || '').trim().toLowerCase();
+	if (!clean) return { savesVod: null, access: 'unknown', vodId: null };
+
+	try {
+		const d = await gql(`query($l:String!){
+			user(login:$l){
+				stream { id archiveVideo { id status } }
+				videos(first:1, type:ARCHIVE, sort:TIME){ edges{ node{ id status } } }
+			}
+		}`, { l: clean });
+
+		const av = d?.user?.stream?.archiveVideo;
+		const latest = d?.user?.videos?.edges?.[0]?.node;
+		const vodId = av?.id
+			? String(av.id)
+			: (latest?.status === 'RECORDING' && latest?.id ? String(latest.id) : null);
+
+		if (!vodId) {
+			return { savesVod: false, access: 'no_vod', vodId: null };
+		}
+
+		const td = await gql(`query($id:ID!){
+			videoPlaybackAccessToken(id:$id, params:{platform:"web", playerBackend:"mediaplayer", playerType:"site"}){
+				value signature
+			}
+		}`, { id: vodId });
+		const tok = td?.videoPlaybackAccessToken;
+		if (!tok?.value || !tok?.signature) {
+			return { savesVod: true, access: 'unknown', vodId };
+		}
+
+		const usherUrl = `https://usher.ttvnw.net/vod/${encodeURIComponent(vodId)}.m3u8`
+			+ `?allow_source=true&allow_audio_only=true&playlist_include_framerate=true`
+			+ `&player_backend=mediaplayer&supported_codecs=h264`
+			+ `&sig=${tok.signature}&token=${encodeURIComponent(tok.value)}`;
+		const ur = await fetchWithTimeout(usherUrl);
+		if (ur.status === 403) {
+			return { savesVod: true, access: 'subonly', vodId };
+		}
+		if (ur.ok) {
+			const text = await ur.text();
+			if (text.startsWith('#EXTM3U')) {
+				return { savesVod: true, access: 'public', vodId };
+			}
+		}
+		return { savesVod: true, access: 'unknown', vodId };
+	} catch {
+		return { savesVod: null, access: 'unknown', vodId: null };
 	}
 }
 

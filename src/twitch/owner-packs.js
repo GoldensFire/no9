@@ -1,25 +1,113 @@
-// Определение «своих» паков хозяина сайта для live-автозаписи (Вариант B).
+// Определение «своих» паков хозяина сайта для живого радара и live-автозаписи (Вариант B).
 //
-// Повторяет логику resolveImmunePackIds() из src/indexer/plagiarism.js:
-// берёт привязанные ВК-страницы, Steam-аккаунты и подписи хозяина из
-// .wrangler/plagiarism-immunity.json (или подтягивает свежие из D1 при
-// pullRemote = true) и находит все живые паки (status = 'ok') в data/sibase.db.
+// Как находит паки хозяина:
+//   1. На VPS (где в самой SQLite есть таблицы users / user_vk / user_steam / author_badges)
+//      читает привязанные аккаунты хозяина (по ADMIN_DISCORD / ADMIN_VK / ADMIN_STEAM)
+//      напрямую из локальной базы — без файла .wrangler/plagiarism-immunity.json.
+//   2. На домашнем ПК (где в data/sibase.db нет таблицы users) берёт сохранённую
+//      копию .wrangler/plagiarism-immunity.json (или подтягивает свежую при pullRemote=true).
 //
-// При желании список можно переопределить руками через --packs=... или --author=...
+// Также поддерживает --packs=..., --author=... и исключения --exclude-packs=...
+// Возвращает primaryTopic каждого пака (для правил аниме / музыка).
 // Только для Node (тянет node:sqlite).
 
 import { DatabaseSync } from 'node:sqlite';
 import { buildAuthorKey, packKey } from '../keys.js';
 import { pullPlagiarismImmunity, readPlagiarismImmunity } from '../../scripts/deploy/immunity.js';
 
+const splitEnvList = value => String(value ?? '')
+	.split(',')
+	.map(part => part.trim().toLowerCase())
+	.filter(Boolean);
+
+/**
+ * Попытаться прочитать привязанные аккаунты хозяина прямо из локальной SQLite
+ * (работает на VPS, где firepacks.db содержит таблицы users/user_vk/user_steam/author_badges).
+ */
+function readLocalAdminIdentity(db) {
+	const hasUsers = db.prepare("SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'users'").get();
+	if (!hasUsers) return null;
+
+	const discord = splitEnvList(process.env.ADMIN_DISCORD || 'goldensfire');
+	const vk = splitEnvList(process.env.ADMIN_VK);
+	const steam = splitEnvList(process.env.ADMIN_STEAM);
+	if (!discord.length && !vk.length && !steam.length) return null;
+
+	const conds = [];
+	const params = [];
+	if (discord.length) {
+		const ph = discord.map(() => '?').join(', ');
+		conds.push(`(discord_id IS NOT NULL AND (LOWER(discord_id) IN (${ph}) OR LOWER(username) IN (${ph})))`);
+		params.push(...discord, ...discord);
+	}
+	if (vk.length) {
+		const ph = vk.map(() => '?').join(', ');
+		conds.push(`(vk_id IS NOT NULL AND LOWER(vk_id) IN (${ph}))`);
+		params.push(...vk);
+	}
+	if (steam.length) {
+		const ph = steam.map(() => '?').join(', ');
+		conds.push(`(steam_id IS NOT NULL AND LOWER(steam_id) IN (${ph}))`);
+		params.push(...steam);
+	}
+
+	const vkIds = new Set(vk);
+	const steamIds = new Set(steam);
+	const authorKeys = new Set();
+
+	const admins = db.prepare(`SELECT id, vk_id, steam_id FROM users WHERE ${conds.join(' OR ')}`).all(...params);
+	const adminIds = [];
+	for (const row of admins) {
+		if (row.id) adminIds.push(Number(row.id));
+		if (row.vk_id) vkIds.add(String(row.vk_id).trim());
+		if (row.steam_id) steamIds.add(String(row.steam_id).trim());
+	}
+
+	if (adminIds.length) {
+		const ph = adminIds.map(() => '?').join(', ');
+		try {
+			for (const row of db.prepare(`SELECT DISTINCT vk_id FROM user_vk WHERE user_id IN (${ph})`).all(...adminIds)) {
+				if (row.vk_id) vkIds.add(String(row.vk_id).trim());
+			}
+		} catch {}
+		try {
+			for (const row of db.prepare(`SELECT DISTINCT steam_id FROM user_steam WHERE user_id IN (${ph})`).all(...adminIds)) {
+				if (row.steam_id) steamIds.add(String(row.steam_id).trim());
+			}
+		} catch {}
+		try {
+			for (const row of db.prepare(`SELECT DISTINCT author_key FROM author_badges WHERE user_id IN (${ph})`).all(...adminIds)) {
+				if (row.author_key) authorKeys.add(String(row.author_key).trim());
+			}
+		} catch {}
+	}
+
+	for (const d of discord) {
+		const key = buildAuthorKey(d);
+		if (key) authorKeys.add(key);
+	}
+
+	if (!vkIds.size && !steamIds.size && !authorKeys.size) return null;
+	return {
+		vkIds: [...vkIds],
+		steamIds: [...steamIds],
+		authorKeys: [...authorKeys],
+	};
+}
+
 /**
  * Собрать ключи (packKey) и метаданные целевых паков из локальной SQLite-базы.
  *
- * @param {string} dbPath путь к data/sibase.db
- * @param {{ pullRemote?: boolean, packs?: string[]|null, authors?: string[]|null }} [opts]
- * @returns {Promise<{ keys: Set<string>, packs: Array<{ key: string, id: number, name: string }>, source: string }>}
+ * @param {string} dbPath путь к базе паков (firepacks.db / sibase.db)
+ * @param {{ pullRemote?: boolean, packs?: string[]|null, authors?: string[]|null, excludePacks?: string[]|null }} [opts]
+ * @returns {Promise<{ keys: Set<string>, packs: Array<{ key: string, id: number, name: string, primaryTopic: string }>, byKey: Map<string, any>, excluded: Array<{ key: string, id: number, name: string }>, source: string }>}
  */
-export async function resolveTargetPacks(dbPath, { pullRemote = false, packs = null, authors = null } = {}) {
+export async function resolveTargetPacks(dbPath, {
+	pullRemote = false,
+	packs = null,
+	authors = null,
+	excludePacks = null,
+} = {}) {
 	const db = new DatabaseSync(dbPath, { readOnly: true });
 	try {
 		const ids = new Set();
@@ -48,10 +136,16 @@ export async function resolveTargetPacks(dbPath, { pullRemote = false, packs = n
 				}
 			}
 		} else {
-			const immunity = pullRemote ? await pullPlagiarismImmunity() : readPlagiarismImmunity();
-			const vkIds = immunity.vkIds ?? [];
-			const steamIds = immunity.steamIds ?? [];
-			const authorKeys = immunity.authorKeys ?? [];
+			let identity = readLocalAdminIdentity(db);
+			if (identity) {
+				source = 'owner(db)';
+			} else {
+				identity = pullRemote ? await pullPlagiarismImmunity() : readPlagiarismImmunity();
+				source = pullRemote ? 'owner(remote)' : 'owner(file)';
+			}
+			const vkIds = identity.vkIds ?? [];
+			const steamIds = identity.steamIds ?? [];
+			const authorKeys = identity.authorKeys ?? [];
 
 			if (vkIds.length > 0) {
 				const places = vkIds.map(() => '?').join(', ');
@@ -94,28 +188,47 @@ export async function resolveTargetPacks(dbPath, { pullRemote = false, packs = n
 		}
 
 		if (ids.size === 0) {
-			return { keys: new Set(), packs: [], source };
+			return { keys: new Set(), packs: [], byKey: new Map(), excluded: [], source };
 		}
 
 		const idList = [...ids];
 		const places = idList.map(() => '?').join(', ');
 		const rows = db.prepare(`
-			SELECT id, name, copy_of FROM packages
+			SELECT id, name, copy_of, primary_topic FROM packages
 			WHERE status = 'ok' AND id IN (${places})
 			ORDER BY id
 		`).all(...idList);
 
+		const excludeSet = new Set(
+			(Array.isArray(excludePacks) ? excludePacks : [])
+				.map(s => String(s).trim())
+				.filter(Boolean),
+		);
+
 		const byKey = new Map();
+		const excluded = [];
 		for (const row of rows) {
 			const key = packKey(row);
+			const item = {
+				key,
+				id: row.id,
+				name: row.name || `#${row.id}`,
+				primaryTopic: String(row.primary_topic || '').trim().toLowerCase(),
+			};
+			if (excludeSet.has(String(row.id)) || excludeSet.has(key)) {
+				if (!excluded.some(e => e.key === key)) excluded.push(item);
+				continue;
+			}
 			if (!byKey.has(key)) {
-				byKey.set(key, { key, id: row.id, name: row.name || `#${row.id}` });
+				byKey.set(key, item);
 			}
 		}
 
 		return {
 			keys: new Set(byKey.keys()),
 			packs: [...byKey.values()],
+			byKey,
+			excluded,
 			source,
 		};
 	} finally {

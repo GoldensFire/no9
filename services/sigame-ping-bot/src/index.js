@@ -8,6 +8,7 @@ import { openBotDb } from './db.js';
 import { createDiscordProxyAgents, installWsSocksProxy } from './proxy.js';
 import { createPingHandler } from './pings.js';
 import { createInviteHandler } from './invites.js';
+import { createVipGuard } from './vip-guard.js';
 import { startControlApi } from './control-api.js';
 
 const DATA_DIR = process.env.BOT_DATA_DIR || '/var/lib/sigame-ping-bot';
@@ -29,6 +30,7 @@ installWsSocksProxy(wsAgent);
 const db = openBotDb(DB_PATH);
 const pingHandler = createPingHandler({ db, getConfig: () => configStore.get(), restAgent });
 const inviteHandler = createInviteHandler({ db, getConfig: () => configStore.get() });
+const vipGuard = createVipGuard({ db, getConfig: () => configStore.get() });
 
 const client = new Client({
 	intents: [
@@ -78,19 +80,35 @@ client.on(Events.MessageCreate, async message => {
 		if (inv.handled && inv.allowed === false && !inv.dryRun) {
 			return;
 		}
+		const vip = await vipGuard.handleMessage(message, 'create');
+		if (vip.handled && vip.deleted) {
+			return;
+		}
 		await pingHandler.handleMessage(message);
 	} catch (err) {
 		console.error('Ошибка обработки MessageCreate:', err);
 	}
 });
 
-client.on(Events.MessageUpdate, async (_oldMsg, newMsg) => {
+client.on(Events.MessageUpdate, async (oldMsg, newMsg) => {
 	try {
 		const full = newMsg.partial ? await newMsg.fetch().catch(() => null) : newMsg;
 		if (!full) return;
-		await inviteHandler.handleMessage(full, 'update');
+		const inv = await inviteHandler.handleMessage(full, 'update');
+		if (inv.handled && inv.allowed === false && !inv.dryRun) {
+			return;
+		}
+		await vipGuard.handleMessage(full, 'update', oldMsg);
 	} catch (err) {
 		console.error('Ошибка обработки MessageUpdate:', err);
+	}
+});
+
+client.on(Events.InteractionCreate, async interaction => {
+	try {
+		await vipGuard.handleInteraction(interaction);
+	} catch (err) {
+		console.error('Ошибка обработки InteractionCreate:', err);
 	}
 });
 

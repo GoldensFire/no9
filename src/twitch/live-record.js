@@ -25,7 +25,17 @@ import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { buildIndex } from './index.js';
-import { fetchLiveStreams, grabLiveFrame, grabTailFrame } from './live-discover.js';
+import { checkLiveVodAvailability, fetchLiveStreams, grabLiveFrame, grabTailFrame } from './live-discover.js';
+import {
+	formatRadarDetectHtml,
+	formatRadarFinishedHtml,
+	getFreeDiskGB,
+	isRcloneAvailable,
+	readTelegramConfig,
+	sendTelegramMessage,
+	uploadRecordingWithRclone,
+	writeRadarStateAtomic,
+} from './live-notify.js';
 import { formatBytes, formatDuration, LiveRecorder } from './live-recorder.js';
 import { analyzeFrame } from './match.js';
 import { linesOf, ocrPool, ocrWorkers } from './ocr.js';
@@ -47,6 +57,9 @@ const OFFLINE_PRUNE_MS = 15 * 60_000;
 /** Пауза перед повторным стартом того же пака в том же эфире после остановки. */
 const RETRIGGER_COOLDOWN_MS = 15 * 60_000;
 const SKIP_COOLDOWN_MS = 45 * 60_000;
+/** Пауза между повторными пушами в Telegram про один и тот же пак на том же стриме (90 мин). */
+const PUSH_COOLDOWN_MS = 90 * 60_000;
+const MAX_RECENT_EVENTS = 30;
 
 function nowTime() {
 	return new Date().toLocaleTimeString('ru-RU', { hour12: false });
@@ -63,19 +76,28 @@ function nowTime() {
  *   --max-hours=N       максимальная длина одной записи в часах (по умолчанию 6)
  *   --no-sigame-stop=N  сколько проверок подряд без SIGame до стопа (по умолчанию 5)
  *   --workers=N         сколько каналов проверять параллельно (по умолчанию min(4, CPU))
- *   --packs=222,385     отслеживать конкретные номера паков вместо автосписка хозяина
- *   --author=имя        отслеживать паки указанного автора
- *   --pull-owner        обновить список привязок хозяина из D1 перед запуском
- *   --channels=a,b      смотреть только перечисленные каналы Twitch (удобно для теста)
- *   --no-jc             не опрашивать RU Just Chatting (только категория SIGame)
- *   --no-title-start    не стартовать запись по одному экрану названия (ждать темы)
- *   --skip-bot          отменять/пропускать записи, где ведущий — бот Леонардо да Винчи
- *   --encode            после записи сжимать в 720p30 H.264 CRF 28 вместо -c copy
- *   --no-remux          оставлять сырой .ts без ремукса в .mp4
- *   --keep-ts           не удалять .ts после успешного ремукса в .mp4
- *   --dry               только опрос и OCR без запуска streamlink
- *   --once              выполнить 1 круг опроса и выйти
- *   --verbose           печатать подробности по каждому проверенному каналу
+ *   --packs=222,385            отслеживать конкретные номера паков вместо автосписка хозяина
+ *   --exclude-packs=2654,2906  исключить паки из радара (ни пуша в Telegram, ни записи)
+ *   --always-record-topics=anime,music  тематики, которые пишем всегда (даже при наличии VOD)
+ *   --always-record-packs=...  дополнительные номера паков, которые пишем всегда
+ *   --skip-if-vod              не записывать, если канал сохраняет открытый VOD (кроме always-record)
+ *   --min-free-gb=15           предохранитель места на диске в ГБ (0 = выкл)
+ *   --rclone-remote=rem:dir    автовыгрузка готовых записей через rclone (или LIVE_RCLONE_REMOTE)
+ *   --rclone-keep-local        не удалять локальный .mp4 после успешной выгрузки в rclone
+ *   --state-file=путь          JSON-снимок состояния радара для /admin (или LIVE_STATE_FILE)
+ *   --refresh-hours=6          раз в сколько часов перечитывать базу паков (0 = не обновлять)
+ *   --author=имя               отслеживать паки указанного автора
+ *   --pull-owner               обновить список привязок хозяина из D1 перед запуском
+ *   --channels=a,b             смотреть только перечисленные каналы Twitch (удобно для теста)
+ *   --no-jc                    не опрашивать RU Just Chatting (только категория SIGame)
+ *   --no-title-start           не стартовать запись по одному экрану названия (ждать темы)
+ *   --skip-bot                 удалять запись по итогам пака, если >50% вёл бот Леонардо да Винчи
+ *   --encode                   после записи сжимать в 720p30 H.264 CRF 28 вместо -c copy
+ *   --no-remux                 оставлять сырой .ts без ремукса в .mp4
+ *   --keep-ts                  не удалять .ts после успешного ремукса в .mp4
+ *   --dry                      только радар и OCR (без запуска streamlink; пуши в TG работают)
+ *   --once                     выполнить 1 круг опроса и выйти
+ *   --verbose                  печатать подробности по каждому проверенному каналу
  */
 export function options(argv = process.argv.slice(2)) {
 	const a = Object.fromEntries(argv.map(s => {
@@ -83,9 +105,14 @@ export function options(argv = process.argv.slice(2)) {
 		return m ? [m[1], m[2] ?? true] : [s, true];
 	}));
 	const splitList = v => (v && v !== true ? String(v).split(/[\s,]+/).filter(Boolean) : null);
+	const rawExclude = a['exclude-packs'] ?? process.env.LIVE_EXCLUDE_PACKS;
+	const rawAlwaysTopics = a['always-record-topics'] ?? process.env.LIVE_ALWAYS_RECORD_TOPICS ?? 'anime,music';
+	const rawAlwaysPacks = a['always-record-packs'] ?? process.env.LIVE_ALWAYS_RECORD_PACKS;
+	const rawMinFree = a['min-free-gb'] ?? process.env.LIVE_MIN_FREE_GB;
+	const rawStateFile = a['state-file'] ?? process.env.LIVE_STATE_FILE;
 	return {
 		outDir: path.resolve(root, a.out ? String(a.out) : (process.env.LIVE_RECORD_DIR || path.join('data', 'recordings'))),
-		db: path.resolve(root, a.db ? String(a.db) : path.join('data', 'sibase.db')),
+		db: path.resolve(root, a.db ? String(a.db) : (process.env.VPS_DB_PATH || path.join('data', 'sibase.db'))),
 		pollSec: a.poll !== undefined ? Math.max(20, Number(a.poll)) : 120,
 		checkSec: a.check !== undefined ? Math.max(30, Number(a.check)) : 180,
 		quality: a.quality ? String(a.quality) : '720p60,720p,best',
@@ -94,6 +121,15 @@ export function options(argv = process.argv.slice(2)) {
 		noSigameStop: a['no-sigame-stop'] !== undefined ? Math.max(2, Number(a['no-sigame-stop'])) : 5,
 		workers: a.workers !== undefined ? Math.max(1, Number(a.workers)) : Math.min(4, ocrWorkers()),
 		packs: splitList(a.packs),
+		excludePacks: splitList(rawExclude),
+		alwaysRecordTopics: new Set((splitList(rawAlwaysTopics) || []).map(s => s.toLowerCase())),
+		alwaysRecordPacks: new Set((splitList(rawAlwaysPacks) || []).map(s => s.trim())),
+		skipIfVod: Boolean(a['skip-if-vod'] && !a['no-skip-if-vod']),
+		minFreeGb: rawMinFree !== undefined ? Math.max(0, Number(rawMinFree)) : 0,
+		rcloneRemote: String(a['rclone-remote'] ?? process.env.LIVE_RCLONE_REMOTE ?? '').trim(),
+		rcloneKeepLocal: Boolean(a['rclone-keep-local'] || process.env.LIVE_RCLONE_KEEP_LOCAL === '1'),
+		stateFile: rawStateFile ? path.resolve(root, String(rawStateFile)) : '',
+		refreshHours: a['refresh-hours'] !== undefined ? Math.max(0, Number(a['refresh-hours'])) : 6,
 		authors: splitList(a.author || a.authors),
 		pullOwner: !!a['pull-owner'],
 		channels: splitList(a.channels),
@@ -211,24 +247,48 @@ export async function runLiveRecord(o = options()) {
 
 	await verifyTools(o.dry);
 
-	const target = await resolveTargetPacks(o.db, {
+	let target = await resolveTargetPacks(o.db, {
 		pullRemote: o.pullOwner,
 		packs: o.packs,
 		authors: o.authors,
+		excludePacks: o.excludePacks,
 	});
 	if (!target.keys.size) {
-		throw new Error('Не найдено ни одного целевого пака. Проверьте .wrangler/plagiarism-immunity.json или передайте --packs=... / --author=...');
+		throw new Error('Не найдено ни одного целевого пака. Проверьте привязку хозяина в БД или .wrangler/plagiarism-immunity.json, либо передайте --packs=... / --author=...');
 	}
 
-	log(`целевые паки (${target.source}): ${target.packs.length} шт.`);
+	const isAlwaysRecordPack = packKey => {
+		const meta = target.byKey.get(packKey);
+		if (!meta) return false;
+		if (o.alwaysRecordPacks.has(String(meta.id)) || o.alwaysRecordPacks.has(meta.key)) return true;
+		return Boolean(meta.primaryTopic && o.alwaysRecordTopics.has(meta.primaryTopic));
+	};
+
+	const tgCfg = readTelegramConfig();
+	const rcloneReady = o.rcloneRemote ? await isRcloneAvailable() : false;
+
+	log(`целевые паки (${target.source}): ${target.packs.length} шт.${target.excluded.length ? ` (исключено: ${target.excluded.map(p => `#${p.id} ${p.name}`).join(', ')})` : ''}`);
 	for (const p of target.packs) {
-		console.log(`   #${p.id} [${p.key}] ${p.name}`);
+		const alwaysTag = isAlwaysRecordPack(p.key) ? ' [всегда писать]' : '';
+		console.log(`   #${p.id} [${p.key}] (${p.primaryTopic || '—'}) ${p.name}${alwaysTag}`);
 	}
 
-	const index = buildIndex(o.db);
+	let index = buildIndex(o.db);
+	let indexLoadedAt = Date.now();
+	const startedAt = Date.now();
 	log(`словарь библиотеки: ${index.packs.size} паков, ${index.themes.length} тем (${index.ms} мс)`);
-	log(`режим: ${o.dry ? 'DRY-RUN (без записи)' : `LIVE-ЗАПИСЬ → ${o.outDir}`}`);
-	log(`опрос каждые ${o.pollSec} с · проверка записи каждые ${o.checkSec} с · качество ${o.quality} · воркеров OCR: ${o.workers}${o.encode ? ' · сжатие 720p30' : ''}${o.skipBot ? ' · без бота Леонардо' : ''}`);
+	log(`режим: ${o.dry ? 'DRY-RUN (радар без записи)' : `ЖИВОЙ РАДАР + ТРАНЗИТНАЯ ЗАПИСЬ → ${o.outDir}`}`);
+	log(
+		`опрос каждые ${o.pollSec} с · проверка записи каждые ${o.checkSec} с · качество ${o.quality} · воркеров OCR: ${o.workers}`
+		+ `${o.skipIfVod ? ` · пропуск при открытом VOD (кроме ${[...o.alwaysRecordTopics].join(',')})` : ''}`
+		+ `${o.minFreeGb > 0 ? ` · квота диска ≥ ${o.minFreeGb} ГБ` : ''}`
+		+ `${o.encode ? ' · сжатие 720p30' : ' · -c copy'}`
+		+ `${o.skipBot ? ' · отмена при >50% бота Леонардо' : ''}`,
+	);
+	log(`Telegram-пуши: ${tgCfg.configured ? `включены (${tgCfg.relayUrl && !tgCfg.direct ? 'через relay' : 'напрямую'})` : 'не настроены (нет TELEGRAM_BOT_TOKEN/TELEGRAM_CHAT_ID)'}`);
+	if (o.rcloneRemote) {
+		log(`rclone-выгрузка: ${rcloneReady ? `${o.rcloneRemote}${o.rcloneKeepLocal ? ' (оставлять локально)' : ' (удалять после заливки)'}` : `НЕ НАЙДЕН бинарник rclone (цель ${o.rcloneRemote})`}`);
+	}
 
 	const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'twitch-live-'));
 	const recognize = ocrPool(o.workers);
@@ -237,6 +297,14 @@ export async function runLiveRecord(o = options()) {
 	const channelHistory = new Map();
 	/** @type {Map<string, number>} `${channel}:${streamId}:${packKey}` -> cooldownUntilMs */
 	const cooldowns = new Map();
+	/** @type {Array<object>} */
+	const recentEvents = [];
+	let lastRoundInfo = null;
+
+	const pushEvent = ev => {
+		recentEvents.unshift({ at: Date.now(), ...ev });
+		if (recentEvents.length > MAX_RECENT_EVENTS) recentEvents.length = MAX_RECENT_EVENTS;
+	};
 
 	const setCooldown = (channel, streamId, packKey, ms = RETRIGGER_COOLDOWN_MS) => {
 		cooldowns.set(`${channel}:${streamId || ''}:${packKey}`, Date.now() + ms);
@@ -251,23 +319,111 @@ export async function runLiveRecord(o = options()) {
 		return true;
 	};
 
-	const recorder = new LiveRecorder({
+	const notifyTg = async html => {
+		if (!tgCfg.configured) return { ok: false, skipped: true };
+		const res = await sendTelegramMessage(html);
+		if (!res.ok && !res.skipped) {
+			log(`⚠ Не удалось отправить пуш в Telegram: ${res.error}`);
+		}
+		return res;
+	};
+
+	let recorder;
+	const persistState = (running = true) => {
+		if (!o.stateFile) return;
+		const freeDiskGB = getFreeDiskGB(o.outDir);
+		writeRadarStateAtomic(o.stateFile, {
+			running,
+			pid: process.pid,
+			startedAt,
+			updatedAt: Date.now(),
+			outDir: o.outDir,
+			pollSec: o.pollSec,
+			minFreeGb: o.minFreeGb,
+			freeDiskGB,
+			skipIfVod: o.skipIfVod,
+			skipBot: o.skipBot,
+			telegramConfigured: tgCfg.configured,
+			rcloneRemote: o.rcloneRemote || null,
+			rcloneReady,
+			watchedPacksCount: target.packs.length,
+			excludedPacks: target.excluded.map(p => ({ id: p.id, name: p.name })),
+			alwaysRecordTopics: [...o.alwaysRecordTopics],
+			lastRound: lastRoundInfo,
+			activeRecordings: recorder ? recorder.activeList().map(s => ({
+				channel: s.channel,
+				channelName: s.channelName,
+				packKey: s.packKey,
+				packName: s.packName,
+				startedAt: s.startedAt,
+				durationSec: Math.round((Date.now() - s.startedAt) / 1000),
+				sizeBytes: s.lastSizeBytes,
+				themesCount: s.matchedThemes.size,
+				reason: s.triggerReason,
+			})) : [],
+			recentEvents: recentEvents.slice(0, 15),
+		});
+	};
+
+	recorder = new LiveRecorder({
 		outDir: o.outDir,
 		tmpDir,
 		quality: o.quality,
 		remux: o.remux,
 		encode: o.encode,
 		keepTs: o.keepTs,
+		skipBot: o.skipBot,
 		maxConcurrent: o.maxRec,
 		log,
-		onFinished: summary => {
+		onFinished: async summary => {
 			channelHistory.delete(summary.channel);
 			const cd = (summary.stopReason === 'unconfirmed_title' || summary.stopReason === 'host_bot')
 				? SKIP_COOLDOWN_MS
 				: RETRIGGER_COOLDOWN_MS;
 			setCooldown(summary.channel, summary.streamId, summary.packKey, cd);
+
+			let rcloneResult = null;
+			if (!summary.discarded && o.rcloneRemote && rcloneReady && summary.filePath) {
+				rcloneResult = await uploadRecordingWithRclone({
+					videoPath: summary.filePath,
+					metaPath: summary.metaPath,
+					remote: o.rcloneRemote,
+					keepLocal: o.rcloneKeepLocal,
+					log,
+				});
+				if (rcloneResult.uploaded && summary.metaPath && fs.existsSync(summary.metaPath)) {
+					try {
+						const meta = JSON.parse(fs.readFileSync(summary.metaPath, 'utf8'));
+						meta.rcloneUploaded = true;
+						meta.rcloneRemote = rcloneResult.remote;
+						meta.localDeleted = rcloneResult.localDeleted;
+						fs.writeFileSync(summary.metaPath, JSON.stringify(meta, null, '\t'), 'utf8');
+					} catch {}
+				}
+			}
+
+			pushEvent({
+				type: summary.discarded ? 'discarded' : 'saved',
+				channel: summary.channel,
+				packKey: summary.packKey,
+				packName: summary.packName,
+				stopReason: summary.stopReason,
+				durationSec: summary.durationSec,
+				sizeBytes: summary.sizeBytes || 0,
+				hostBot: summary.hostBot ?? null,
+				file: summary.file || null,
+				rcloneUploaded: Boolean(rcloneResult?.uploaded),
+			});
+
+			await notifyTg(formatRadarFinishedHtml(summary, {
+				durationLabel: formatDuration(summary.durationSec || 0),
+				sizeLabel: formatBytes(summary.sizeBytes || 0),
+				rcloneResult,
+			}));
+			persistState(true);
 		},
 	});
+	persistState(true);
 
 	let stopRequested = false;
 	const onSignal = () => {
@@ -340,8 +496,87 @@ export async function runLiveRecord(o = options()) {
 			}
 
 			if (o.dry) {
-				log(`🔔 [DRY] Записал бы ${channel} — пак #${hit.key} «${hit.packName}» (${hit.reason})`);
+				log(`🔔 [DRY] Обнаружен ${channel} — пак #${hit.key} «${hit.packName}» (${hit.reason})`);
+				setCooldown(channel, stream.id, hit.key, PUSH_COOLDOWN_MS);
+				pushEvent({ type: 'dry', channel, packKey: hit.key, packName: hit.packName, viewers: stream.viewers });
+				await notifyTg(formatRadarDetectHtml({
+					channel,
+					channelName: stream.channelName,
+					viewers: stream.viewers,
+					streamTitle: stream.title,
+					packKey: hit.key,
+					packName: hit.packName,
+					statusLine: '🔔 Тестовый режим радара (запись отключена)',
+				}));
 				return { status: 'matched' };
+			}
+
+			// Проверяем правило записи: аниме/Sabaton (alwaysRecord) пишем всегда;
+			// остальные паки — только если канал НЕ сохраняет открытый VOD на Twitch (или VOD sub-only).
+			const alwaysRecord = isAlwaysRecordPack(hit.key);
+			const packMeta = target.byKey.get(hit.key);
+			let recReasonLine = '';
+			if (alwaysRecord) {
+				recReasonLine = packMeta?.primaryTopic === 'anime'
+					? 'Причина записи: аниме-пак (пишем всегда из-за автомута на VOD)'
+					: 'Причина записи: музыкальный/приоритетный пак (пишем всегда)';
+			} else if (o.skipIfVod) {
+				const vodInfo = await checkLiveVodAvailability(channel);
+				if (vodInfo.access === 'public') {
+					log(`🔔 ${channel}: пак #${hit.key} «${hit.packName}» — открытый VOD #${vodInfo.vodId} сохраняется на Twitch, запись пропущена`);
+					setCooldown(channel, stream.id, hit.key, PUSH_COOLDOWN_MS);
+					pushEvent({
+						type: 'skipped_vod',
+						channel,
+						packKey: hit.key,
+						packName: hit.packName,
+						viewers: stream.viewers,
+						vodId: vodInfo.vodId,
+					});
+					await notifyTg(formatRadarDetectHtml({
+						channel,
+						channelName: stream.channelName,
+						viewers: stream.viewers,
+						streamTitle: stream.title,
+						packKey: hit.key,
+						packName: hit.packName,
+						statusLine: `📹 Запись пропущена: канал сохраняет открытый VOD (#${vodInfo.vodId})`,
+					}));
+					persistState(true);
+					return { status: 'matched' };
+				}
+				recReasonLine = vodInfo.access === 'subonly'
+					? `Причина записи: VOD #${vodInfo.vodId} закрыт только для подписчиков (403)`
+					: vodInfo.access === 'no_vod'
+						? 'Причина записи: у канала отключено сохранение/публикация VOD на Twitch'
+						: 'Причина записи: статус VOD на Twitch не подтверждён (страховочная запись)';
+			}
+
+			// Предохранитель свободного места на диске VPS (защита SQLite!)
+			if (o.minFreeGb > 0) {
+				const freeGB = getFreeDiskGB(o.outDir);
+				if (freeGB !== null && freeGB < o.minFreeGb) {
+					log(`⚠ ${channel}: пак #${hit.key} «${hit.packName}» — запись пропущена, на диске осталось ${freeGB} ГБ (< ${o.minFreeGb} ГБ)`);
+					setCooldown(channel, stream.id, hit.key, PUSH_COOLDOWN_MS);
+					pushEvent({
+						type: 'skipped_disk',
+						channel,
+						packKey: hit.key,
+						packName: hit.packName,
+						freeGB,
+					});
+					await notifyTg(formatRadarDetectHtml({
+						channel,
+						channelName: stream.channelName,
+						viewers: stream.viewers,
+						streamTitle: stream.title,
+						packKey: hit.key,
+						packName: hit.packName,
+						statusLine: `⚠️ Запись пропущена: мало места на VPS (${freeGB} ГБ &lt; ${o.minFreeGb} ГБ)`,
+					}));
+					persistState(true);
+					return { status: 'matched' };
+				}
 			}
 
 			const initialFrames = hist.frames
@@ -362,6 +597,24 @@ export async function runLiveRecord(o = options()) {
 			});
 			if (started) {
 				channelHistory.delete(channel);
+				pushEvent({
+					type: 'recording',
+					channel,
+					packKey: hit.key,
+					packName: hit.packName,
+					viewers: stream.viewers,
+				});
+				await notifyTg(formatRadarDetectHtml({
+					channel,
+					channelName: stream.channelName,
+					viewers: stream.viewers,
+					streamTitle: stream.title,
+					packKey: hit.key,
+					packName: hit.packName,
+					reasonLine: recReasonLine,
+					statusLine: '🔴 Старт транзитной записи (-c copy)',
+				}));
+				persistState(true);
 				return { status: 'started' };
 			}
 			return { status: 'limit' };
@@ -385,6 +638,15 @@ export async function runLiveRecord(o = options()) {
 			log(`⏱ ${session.channel}: достигнут лимит ${o.maxHours} ч — останавливаю запись`);
 			await recorder.stop(session.channel, 'max_hours');
 			return;
+		}
+
+		if (o.minFreeGb > 0) {
+			const freeGB = getFreeDiskGB(o.outDir);
+			if (freeGB !== null && freeGB < o.minFreeGb) {
+				log(`⚠ ${session.channel}: на диске осталось ${freeGB} ГБ (< ${o.minFreeGb} ГБ) — аварийно останавливаю запись ради безопасности БД`);
+				await recorder.stop(session.channel, 'low_disk');
+				return;
+			}
 		}
 
 		const curSize = fs.existsSync(session.tsPath) ? fs.statSync(session.tsPath).size : 0;
@@ -442,14 +704,8 @@ export async function runLiveRecord(o = options()) {
 			}
 
 			const hb = judgeHostBot(session.frames, { from: 0, to: elapsedSec + 60 });
-			const hostTag = hb === 1 ? ' [Бот Леонардо]' : host?.bot ? ' [бот?]' : '';
+			const hostTag = hb === 1 ? ' [Бот Леонардо >50%]' : host?.bot ? ' [бот?]' : '';
 			log(`  🎥 ${session.channel} [#${session.packKey}, ${formatDuration(elapsedSec)}, ${formatBytes(curSize)}, ${srcLabel}]: sign=${an.sign ? 'да' : 'нет'}, своих тем=${session.matchedThemes.size}${hostTag}`);
-
-			if (o.skipBot && hb === 1) {
-				log(`🤖 ${session.channel}: подтверждён бот Леонардо да Винчи (--skip-bot) — отменяю запись`);
-				await recorder.stop(session.channel, 'host_bot', { discard: true });
-				return;
-			}
 
 			if (session.startedByTitleOnly && session.matchedThemes.size === 0 && session.recentChecks.length >= 3 && elapsedSec >= 600) {
 				log(`🛑 ${session.channel}: за 10 мин после экрана названия не нашлось ни одной темы пака #${session.packKey} — отменяю ложный старт`);
@@ -464,22 +720,77 @@ export async function runLiveRecord(o = options()) {
 					allowTitleOnly: false,
 				});
 				if (nextOwn) {
-					log(`🔁 ${session.channel}: пошёл следующий наш пак #${nextOwn.key} «${nextOwn.packName}» (${nextOwn.reason}) — закрываю прошлую и стартую новую запись`);
+					log(`🔁 ${session.channel}: пошёл следующий наш пак #${nextOwn.key} «${nextOwn.packName}» (${nextOwn.reason}) — закрываю прошлую и проверяю запуск новой записи`);
 					await recorder.stop(session.channel, 'switched_to_own_pack');
 					if (!stopRequested) {
-						recorder.start({
-							channel: session.channel,
-							channelName: liveStream?.channelName || session.channelName,
-							streamId: liveStream?.id || session.streamId,
-							streamTitle: liveStream?.title || session.streamTitle,
-							packKey: nextOwn.key,
-							packName: nextOwn.packName,
-							triggerReason: nextOwn.reason,
-							startedByTitleOnly: false,
-							matchedThemes: nextOwn.themes,
-							initialFrames: [{ ...frame, t: 0 }],
-						});
+						const nextAlways = isAlwaysRecordPack(nextOwn.key);
+						let shouldRecord = true;
+						let nextReason = nextAlways
+							? 'Причина записи: аниме/музыкальный пак (пишем всегда)'
+							: '';
+						if (!nextAlways && o.skipIfVod) {
+							const vodInfo = await checkLiveVodAvailability(session.channel);
+							if (vodInfo.access === 'public') {
+								shouldRecord = false;
+								setCooldown(session.channel, liveStream?.id || session.streamId, nextOwn.key, PUSH_COOLDOWN_MS);
+								await notifyTg(formatRadarDetectHtml({
+									channel: session.channel,
+									channelName: liveStream?.channelName || session.channelName,
+									viewers: liveStream?.viewers ?? 0,
+									streamTitle: liveStream?.title || session.streamTitle,
+									packKey: nextOwn.key,
+									packName: nextOwn.packName,
+									statusLine: `📹 Запись пропущена: канал сохраняет открытый VOD (#${vodInfo.vodId})`,
+								}));
+							} else {
+								nextReason = vodInfo.access === 'subonly'
+									? `Причина записи: VOD #${vodInfo.vodId} sub-only (403)`
+									: 'Причина записи: у канала отключено сохранение VOD на Twitch';
+							}
+						}
+						if (shouldRecord && o.minFreeGb > 0) {
+							const freeGB = getFreeDiskGB(o.outDir);
+							if (freeGB !== null && freeGB < o.minFreeGb) {
+								shouldRecord = false;
+								await notifyTg(formatRadarDetectHtml({
+									channel: session.channel,
+									channelName: liveStream?.channelName || session.channelName,
+									viewers: liveStream?.viewers ?? 0,
+									streamTitle: liveStream?.title || session.streamTitle,
+									packKey: nextOwn.key,
+									packName: nextOwn.packName,
+									statusLine: `⚠️ Запись пропущена: мало места на VPS (${freeGB} ГБ &lt; ${o.minFreeGb} ГБ)`,
+								}));
+							}
+						}
+						if (shouldRecord) {
+							const nextStarted = recorder.start({
+								channel: session.channel,
+								channelName: liveStream?.channelName || session.channelName,
+								streamId: liveStream?.id || session.streamId,
+								streamTitle: liveStream?.title || session.streamTitle,
+								packKey: nextOwn.key,
+								packName: nextOwn.packName,
+								triggerReason: nextOwn.reason,
+								startedByTitleOnly: false,
+								matchedThemes: nextOwn.themes,
+								initialFrames: [{ ...frame, t: 0 }],
+							});
+							if (nextStarted) {
+								await notifyTg(formatRadarDetectHtml({
+									channel: session.channel,
+									channelName: liveStream?.channelName || session.channelName,
+									viewers: liveStream?.viewers ?? 0,
+									streamTitle: liveStream?.title || session.streamTitle,
+									packKey: nextOwn.key,
+									packName: nextOwn.packName,
+									reasonLine: nextReason,
+									statusLine: '🔴 Старт транзитной записи следующего пака (-c copy)',
+								}));
+							}
+						}
 					}
+					persistState(true);
 					return;
 				}
 			}
@@ -524,6 +835,27 @@ export async function runLiveRecord(o = options()) {
 	try {
 		for (let round = 1; !stopRequested; round++) {
 			const roundStart = Date.now();
+
+			// Периодически перечитываем базу паков (чтобы подхватывать новые паки автора без перезапуска 24/7 сервиса)
+			if (o.refreshHours > 0 && recorder.activeCount() === 0 && roundStart - indexLoadedAt >= o.refreshHours * 3600_000) {
+				try {
+					const freshTarget = await resolveTargetPacks(o.db, {
+						pullRemote: o.pullOwner,
+						packs: o.packs,
+						authors: o.authors,
+						excludePacks: o.excludePacks,
+					});
+					if (freshTarget.keys.size > 0) {
+						target = freshTarget;
+					}
+					index = buildIndex(o.db);
+					indexLoadedAt = Date.now();
+					log(`♻ Обновлён словарь (${index.packs.size} паков) и список своих паков (${target.packs.length} шт.)`);
+				} catch (err) {
+					log(`⚠ Не удалось обновить словарь: ${err.message}`);
+				}
+			}
+
 			const disc = await fetchLiveStreams({
 				includeJustChatting: o.includeJustChatting,
 				channels: o.channels,
@@ -574,6 +906,20 @@ export async function runLiveRecord(o = options()) {
 
 			const tookSec = ((Date.now() - roundStart) / 1000).toFixed(1);
 			const activeAfter = recorder.activeCount();
+			lastRoundInfo = {
+				round,
+				at: Date.now(),
+				tookSec: Number(tookSec),
+				streams: disc.streams.length,
+				sigameCount: disc.sigameCount,
+				jcCount: disc.jcCount,
+				checked,
+				sigameFrames,
+				errors,
+				startedNow,
+				activeRecordings: activeAfter,
+			};
+			persistState(true);
 			log(
 				`Круг #${round} (${tookSec} с): в эфире ${disc.streams.length} `
 				+ `(SIGame: ${disc.sigameCount}, JC: ${disc.jcCount}) · проверено ${checked}, `
@@ -592,6 +938,7 @@ export async function runLiveRecord(o = options()) {
 		process.off('SIGINT', onSignal);
 		process.off('SIGTERM', onSignal);
 		await recorder.stopAll('shutdown');
+		persistState(false);
 		fs.rmSync(tmpDir, { recursive: true, force: true });
 		log('Live-рекордер остановлен.');
 	}

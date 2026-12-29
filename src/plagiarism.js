@@ -538,6 +538,10 @@ export function contentSince(row) {
  * в базе обычным паком, просто донором ни для кого не становится.
  */
 export function earlier(a, b) {
+	if (!a || !b) {
+		return false;
+	}
+
 	// Пак с иммунитетом считается истинно оригинальным и всегда старше любого
 	// обычного пака — независимо от даты перезаливки файла
 	if (a.immune !== b.immune) {
@@ -915,7 +919,7 @@ export function reviewPlagiarism(rows, limits, {
 				&& !samePerson(other, entry)
 				&& sameWeight(weight, other.weights.get(fp) ?? 0);
 			const held = holders.get(fp);
-			const donor = Array.isArray(held) ? held.find(fits) : (fits(held) ? held : undefined);
+			const donor = !held ? undefined : (Array.isArray(held) ? held.find(fits) : (fits(held) ? held : undefined));
 
 			if (!donor) {
 				continue;

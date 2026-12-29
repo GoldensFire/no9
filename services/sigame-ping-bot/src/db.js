@@ -49,6 +49,23 @@ CREATE TABLE IF NOT EXISTS invite_logs (
 );
 
 CREATE INDEX IF NOT EXISTS idx_invite_logs_ts ON invite_logs (ts DESC);
+
+CREATE TABLE IF NOT EXISTS vip_ping_logs (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	ts INTEGER NOT NULL,
+	user_id TEXT NOT NULL,
+	user_tag TEXT NOT NULL DEFAULT '',
+	target_user_id TEXT NOT NULL,
+	channel_id TEXT NOT NULL,
+	strike_num INTEGER NOT NULL DEFAULT 1,
+	action TEXT NOT NULL,
+	timeout_min INTEGER,
+	detail TEXT NOT NULL DEFAULT '',
+	message_id TEXT
+);
+
+CREATE INDEX IF NOT EXISTS idx_vip_ping_logs_ts ON vip_ping_logs (ts DESC);
+CREATE INDEX IF NOT EXISTS idx_vip_ping_logs_user_ts ON vip_ping_logs (user_id, target_user_id, ts DESC);
 `;
 
 export function openBotDb(dbPath) {
@@ -96,8 +113,18 @@ export function openBotDb(dbPath) {
 			INSERT INTO invite_logs (ts, user_id, user_tag, channel_id, invite_code, target_guild_id, source, action)
 			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
 		`),
+		insertVipLog: db.prepare(`
+			INSERT INTO vip_ping_logs (ts, user_id, user_tag, target_user_id, channel_id, strike_num, action, timeout_min, detail, message_id)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`),
+		countRecentVipStrikes: db.prepare(`
+			SELECT COUNT(*) AS n
+			FROM vip_ping_logs
+			WHERE user_id = ? AND target_user_id = ? AND ts >= ? AND action != 'dry_run'
+		`),
 		prunePingLogs: db.prepare('DELETE FROM ping_logs WHERE ts < ?'),
 		pruneInviteLogs: db.prepare('DELETE FROM invite_logs WHERE ts < ?'),
+		pruneVipLogs: db.prepare('DELETE FROM vip_ping_logs WHERE ts < ?'),
 	};
 
 	function getActiveCooldown(scope, scopeId, roleId, now = Date.now()) {
@@ -231,6 +258,134 @@ export function openBotDb(dbPath) {
 		);
 	}
 
+	/**
+	 * Атомарно проверяет КД и число страйков за окно (по умолчанию 24 ч),
+	 * определяет наказание и записывает КД + лог в одной SQLite-транзакции.
+	 */
+	function evaluateAndRecordVipPing({
+		now = Date.now(),
+		userId,
+		userTag = '',
+		targetUserId,
+		channelId = '',
+		messageId = null,
+		source = 'create',
+		outageActive = false,
+		dryRun = false,
+		cooldownMin = 60,
+		repeatTimeoutMin = 15,
+		escalateWindowHours = 24,
+		escalateCount = 3,
+		escalateTimeoutMin = 1440,
+		outageTimeoutMin = 60,
+		deleteOnRepeat = true,
+	}) {
+		const uid = String(userId ?? '');
+		const tid = String(targetUserId ?? '');
+		const cid = String(channelId ?? '');
+		const windowSince = now - Math.max(1, escalateWindowHours) * 3_600_000;
+		const cdScope = outageActive ? 'vip_outage' : 'vip_user';
+		const cdTtlMs = (outageActive ? Math.max(1, outageTimeoutMin) : Math.max(1, cooldownMin)) * 60_000;
+		const cooldownExpiresAt = now + cdTtlMs;
+
+		db.exec('BEGIN IMMEDIATE');
+		try {
+			const priorStrikes = Number(stmts.countRecentVipStrikes.get(uid, tid, windowSince)?.n ?? 0);
+			const cdRow = stmts.getCooldown.get(cdScope, uid, tid);
+			const hasActiveCd = Boolean(cdRow && Number(cdRow.expires_at) > now);
+			const strikeNum = priorStrikes + 1;
+
+			let plannedAction;
+			let shouldDelete = false;
+			let timeoutMin = null;
+			let shouldAlertMod = false;
+
+			if (outageActive) {
+				shouldDelete = true;
+				if (hasActiveCd) {
+					plannedAction = 'outage_timeout';
+					timeoutMin = Math.max(1, outageTimeoutMin);
+				} else {
+					plannedAction = 'outage_deleted';
+				}
+				shouldAlertMod = strikeNum >= Math.max(2, escalateCount);
+			} else if (strikeNum >= Math.max(2, escalateCount)) {
+				plannedAction = 'escalated';
+				shouldDelete = Boolean(deleteOnRepeat);
+				timeoutMin = Math.max(1, escalateTimeoutMin);
+				shouldAlertMod = true;
+			} else if (hasActiveCd) {
+				plannedAction = 'timeout';
+				shouldDelete = Boolean(deleteOnRepeat);
+				timeoutMin = Math.max(1, repeatTimeoutMin);
+			} else {
+				plannedAction = 'warned';
+				shouldDelete = false;
+			}
+
+			const action = dryRun ? 'dry_run' : plannedAction;
+			const detail = dryRun
+				? `planned:${plannedAction};source:${source}`
+				: `${outageActive ? 'outage' : 'normal'};source:${source}`;
+
+			if (!dryRun) {
+				stmts.upsertCooldown.run(
+					cdScope,
+					uid,
+					tid,
+					outageActive ? `VIP(сбой):${tid}` : `VIP:${tid}`,
+					cooldownExpiresAt,
+					uid,
+					cid,
+					now,
+				);
+			}
+
+			stmts.insertVipLog.run(
+				now,
+				uid,
+				String(userTag ?? ''),
+				tid,
+				cid,
+				strikeNum,
+				action,
+				dryRun ? null : timeoutMin,
+				detail,
+				messageId ? String(messageId) : null,
+			);
+
+			db.exec('COMMIT');
+
+			return {
+				ts: now,
+				userId: uid,
+				targetUserId: tid,
+				strikeNum,
+				action,
+				plannedAction,
+				dryRun: Boolean(dryRun),
+				outageActive: Boolean(outageActive),
+				shouldDelete: dryRun ? false : shouldDelete,
+				timeoutMin: dryRun ? null : timeoutMin,
+				shouldAlertMod: dryRun ? false : shouldAlertMod,
+				cooldownExpiresAt,
+			};
+		} catch (err) {
+			try { db.exec('ROLLBACK'); } catch { /* ignore */ }
+			throw err;
+		}
+	}
+
+	function listVipPingLogs({ limit = 50, offset = 0 } = {}) {
+		const lim = Math.max(1, Math.min(200, Math.trunc(Number(limit) || 50)));
+		const off = Math.max(0, Math.trunc(Number(offset) || 0));
+		const rows = db.prepare(`
+			SELECT * FROM vip_ping_logs ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?
+		`).all(lim, off);
+		const total = db.prepare('SELECT COUNT(*) AS n FROM vip_ping_logs').get()?.n ?? 0;
+		return { rows, total: Number(total) };
+	}
+
 	function listPingLogs({ result = '', limit = 50, offset = 0 } = {}) {
 		const lim = Math.max(1, Math.min(200, Math.trunc(Number(limit) || 50)));
 		const off = Math.max(0, Math.trunc(Number(offset) || 0));
@@ -266,6 +421,9 @@ export function openBotDb(dbPath) {
 		const invitesDeleted = db.prepare(`
 			SELECT COUNT(*) AS n FROM invite_logs WHERE ts >= ? AND action = 'deleted'
 		`).get(since)?.n ?? 0;
+		const vipActions = db.prepare(`
+			SELECT COUNT(*) AS n FROM vip_ping_logs WHERE ts >= ? AND action != 'dry_run'
+		`).get(since)?.n ?? 0;
 		const pingsByResult = {};
 		for (const r of pingRows) {
 			pingsByResult[r.result] = Number(r.n);
@@ -273,6 +431,7 @@ export function openBotDb(dbPath) {
 		return {
 			pingsByResult,
 			invitesDeleted: Number(invitesDeleted),
+			vipActions: Number(vipActions),
 			activeCooldowns: Number(db.prepare('SELECT COUNT(*) AS n FROM cooldowns WHERE expires_at > ?').get(now)?.n ?? 0),
 		};
 	}
@@ -282,6 +441,7 @@ export function openBotDb(dbPath) {
 		stmts.pruneCooldowns.run(now);
 		stmts.prunePingLogs.run(keepLogsSince);
 		stmts.pruneInviteLogs.run(keepLogsSince);
+		stmts.pruneVipLogs.run(keepLogsSince);
 	}
 
 	function close() {
@@ -296,8 +456,10 @@ export function openBotDb(dbPath) {
 		clearCooldown,
 		logPing,
 		logInvite,
+		evaluateAndRecordVipPing,
 		listPingLogs,
 		listInviteLogs,
+		listVipPingLogs,
 		getStats24h,
 		cleanup,
 		close,

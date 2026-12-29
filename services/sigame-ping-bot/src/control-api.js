@@ -90,6 +90,7 @@ export function startControlApi({
 					mode: config.pings.mode,
 					deliveryMode: config.pings.deliveryMode,
 					invitesEnabled: config.invites.enabled,
+					vipGuardEnabled: Boolean(config.vipGuard?.enabled),
 					inviteCache: getInviteStats?.() ?? { ownInvites: 0, resolvedCache: 0 },
 					stats24h: db.getStats24h(),
 				});
@@ -162,6 +163,11 @@ export function startControlApi({
 				if (kind === 'invites') {
 					const data = db.listInviteLogs({ limit, offset });
 					sendJson(res, 200, { ok: true, kind: 'invites', ...data });
+					return;
+				}
+				if (kind === 'vip') {
+					const data = db.listVipPingLogs({ limit, offset });
+					sendJson(res, 200, { ok: true, kind: 'vip', ...data });
 					return;
 				}
 				const data = db.listPingLogs({ result, limit, offset });

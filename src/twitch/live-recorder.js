@@ -159,6 +159,7 @@ export class LiveRecorder {
 		this.remux = opts.remux !== false;
 		this.encode = !!opts.encode;
 		this.keepTs = !!opts.keepTs;
+		this.skipBot = !!opts.skipBot;
 		this.maxConcurrent = opts.maxConcurrent ?? 4;
 		this.log = opts.log || (s => console.log(s));
 		this.onFinished = opts.onFinished || (() => {});
@@ -322,6 +323,31 @@ export class LiveRecorder {
 		const tsExists = fs.existsSync(session.tsPath);
 		const tsSize = tsExists ? fs.statSync(session.tsPath).size : 0;
 
+		const hostBot = judgeHostBot(session.frames, { from: 0, to: durationSec + 60 });
+
+		// Если включён --skip-bot, отменяем запись только по итогам ВСЕГО пака
+		// (строго > 50% 2-минутных корзин вёл бот Леонардо да Винчи), чтобы не обрывать
+		// игры, где бот вёл только первый раунд, а потом пришёл живой ведущий.
+		if (this.skipBot && hostBot === 1 && !session.discard) {
+			if (tsExists) await removeFileSafe(session.tsPath);
+			this.log(`🤖 Запись ${session.channel} [#${session.packKey}] удалена: большую часть пака (${formatDuration(durationSec)}) вёл бот Леонардо да Винчи`);
+			const summary = {
+				channel: session.channel,
+				channelName: session.channelName,
+				streamId: session.streamId,
+				packKey: session.packKey,
+				packName: session.packName,
+				startedAt: new Date(session.startedAt).toISOString(),
+				endedAt: new Date(endedAt).toISOString(),
+				durationSec,
+				stopReason: 'host_bot',
+				hostBot: 1,
+				discarded: true,
+			};
+			await Promise.resolve(this.onFinished(summary));
+			return summary;
+		}
+
 		// Если стрим умер до записи хоть чего-то полезного или это отменённый ложный старт
 		if (!tsExists || tsSize < MIN_USEFUL_BYTES || session.discard) {
 			if (tsExists) await removeFileSafe(session.tsPath);
@@ -332,6 +358,7 @@ export class LiveRecorder {
 			}
 			const summary = {
 				channel: session.channel,
+				channelName: session.channelName,
 				streamId: session.streamId,
 				packKey: session.packKey,
 				packName: session.packName,
@@ -339,13 +366,13 @@ export class LiveRecorder {
 				endedAt: new Date(endedAt).toISOString(),
 				durationSec,
 				stopReason: session.stopReason,
+				hostBot,
 				discarded: true,
 			};
-			this.onFinished(summary);
+			await Promise.resolve(this.onFinished(summary));
 			return summary;
 		}
 
-		const hostBot = judgeHostBot(session.frames, { from: 0, to: durationSec + 60 });
 		const botSuffix = hostBot === 1 ? '_[Бот]' : '';
 		const finalBase = `${session.basePath}${botSuffix}`;
 		let finalPath = session.tsPath;
@@ -394,10 +421,11 @@ export class LiveRecorder {
 			hostBot,
 			themes: [...session.matchedThemes],
 			file: path.basename(finalPath),
+			filePath: finalPath,
+			metaPath,
 			sizeBytes: finalSize,
 		};
 
-		const metaPath = `${finalBase}.json`;
 		try {
 			fs.writeFileSync(metaPath, JSON.stringify(summary, null, '\t'), 'utf8');
 			fs.appendFileSync(path.join(this.outDir, 'recordings.jsonl'), JSON.stringify(summary) + '\n', 'utf8');
@@ -407,7 +435,7 @@ export class LiveRecorder {
 
 		const hostLabel = hostBot === 1 ? ' · Ведущий: Леонардо да Винчи' : hostBot === 0 ? ' · Ведущий: человек' : '';
 		this.log(`✅ СОХРАНЕНО: ${path.basename(finalPath)} (${formatBytes(finalSize)}, ${formatDuration(durationSec)}, стоп: ${session.stopReason}${hostLabel})`);
-		this.onFinished(summary);
+		await Promise.resolve(this.onFinished(summary));
 		return summary;
 	}
 }

@@ -96,7 +96,14 @@ export function hasBypassAccess(message, config) {
 	return false;
 }
 
-export function createPingHandler({ db, getConfig, restAgent = undefined, nowFn = () => Date.now(), scheduleDelete = null }) {
+export function createPingHandler({
+	db,
+	getConfig,
+	restAgent = undefined,
+	nowFn = () => Date.now(),
+	scheduleDelete = null,
+	deleteRetryDelays = [0, 500, 1500],
+}) {
 	const webhookCache = new Map();
 
 	const scheduleNoticeDelete = scheduleDelete ?? ((msg, delayMs) => {
@@ -106,13 +113,46 @@ export function createPingHandler({ db, getConfig, restAgent = undefined, nowFn 
 		timer.unref?.();
 	});
 
+	async function deleteMessageReliable(message, label) {
+		if (typeof message?.delete !== 'function') {
+			return false;
+		}
+		for (let i = 0; i < deleteRetryDelays.length; i++) {
+			const delay = Number(deleteRetryDelays[i]) || 0;
+			if (delay > 0) {
+				await new Promise(resolve => {
+					const timer = setTimeout(resolve, delay);
+					timer.unref?.();
+				});
+			}
+			try {
+				await message.delete();
+				return true;
+			} catch (err) {
+				// 10008 = Unknown Message (сообщение уже удалено вручную или AutoMod)
+				if (err?.code === 10008 || err?.status === 404) {
+					return true;
+				}
+				const isLast = i === deleteRetryDelays.length - 1;
+				console.warn(
+					`[pings] не удалось удалить сообщение ${message.id || '?'} (${label}, попытка ${i + 1}/${deleteRetryDelays.length}): `
+					+ `${err?.code || err?.status || ''} ${err?.message || err}`.trim(),
+				);
+				if (err?.code === 50013 || err?.status === 403 || isLast) {
+					return false;
+				}
+			}
+		}
+		return false;
+	}
+
 	async function sendRejection(message, config, text) {
 		const isLive = config.pings.mode === 'live';
 		if (!isLive) {
 			return;
 		}
 		if (config.pings.deleteRejected !== false) {
-			await message.delete?.().catch(() => {});
+			await deleteMessageReliable(message, 'rejected');
 		}
 		const notice = await message.channel?.send?.({
 			content: text,
@@ -203,7 +243,7 @@ export function createPingHandler({ db, getConfig, restAgent = undefined, nowFn 
 			await hook.send(payload);
 		}
 
-		await message.delete?.().catch(() => {});
+		await deleteMessageReliable(message, 'webhook_relay');
 		return true;
 	}
 

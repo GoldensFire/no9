@@ -1474,3 +1474,9 @@ CREATE TABLE IF NOT EXISTS filter_daily_stats (
 );
 
 CREATE INDEX IF NOT EXISTS ix_filter_daily_stats_day ON filter_daily_stats (day, dim);
+
+CREATE TABLE IF NOT EXISTS pack_vk_restricted (
+	pack_key TEXT PRIMARY KEY,
+	checked_at INTEGER NOT NULL,
+	reason TEXT
+);
