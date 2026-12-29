@@ -67,6 +67,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { config } from '../src/config.js';
 import { STRONGEST_MODEL } from '../src/gemini-models.js';
 import { pullPendingRescans, markRescans } from './deploy/rescan.js';
+import { translatePendingTextEdits } from './deploy/translate-text-edits.js';
 import { purgeVpsCache } from './deploy/d1.js';
 import { captureMonthlySnapshotSync } from './backfill-author-ranks.js';
 
@@ -684,6 +685,15 @@ if (vpsLocal) {
 				]);
 			}
 		} else {
+			try {
+				const tr = await translatePendingTextEdits(config.dbPath);
+				if (tr.pending > 0) {
+					say(`Перевод ручных правок надписей: переведено ${tr.translated} из ${tr.pending}${tr.skipped ? ' (нет ключа Gemini)' : ''}.`);
+				}
+			} catch (err) {
+				say(`Не удалось перевести ручные правки надписей: ${err?.message || err}`);
+			}
+
 			if (fs.existsSync(memesTextScript)) {
 				say('Досчитываю текстовую мемность (до 15 мин, популярные первыми)…');
 				await run(process.execPath, [

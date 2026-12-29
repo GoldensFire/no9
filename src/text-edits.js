@@ -13,6 +13,9 @@ export const MAX_TEXT_EDIT_LEN = 2000;
 /** Максимальное число одновременных отложенных правок в D1 до выгрузки в код. */
 export const MAX_TEXT_EDITS = 300;
 
+/** Языки, на которые ночной обход переводит ручные правки надписей. */
+export const TEXT_EDIT_LANGS = ['en', 'uk', 'kk'];
+
 /** Все метки подстановки {0}, {1}… в строке (отсортированы, без повторов). */
 export function extractPlaceholders(text) {
 	const found = new Set();
@@ -123,23 +126,66 @@ export function parseTextOverrides(raw) {
 			continue;
 		}
 
-		result[key] = {
+		const item = {
 			newText,
 			file: entry.file ? String(entry.file).trim() : '',
 			updatedAt: Number(entry.updatedAt) || 0,
 		};
+
+		if (entry.i18n && typeof entry.i18n === 'object' && !Array.isArray(entry.i18n)) {
+			const cleanI18n = {};
+
+			for (const lang of TEXT_EDIT_LANGS) {
+				const translated = entry.i18n[lang];
+
+				if (typeof translated === 'string' && translated.trim() !== '') {
+					cleanI18n[lang] = translated;
+				}
+			}
+
+			if (Object.keys(cleanI18n).length > 0) {
+				item.i18n = cleanI18n;
+			}
+		}
+
+		result[key] = item;
 	}
 
 	return result;
 }
 
-/** Компактный словарь { oldText: newText } для передачи в браузер. */
-export function overridesToMap(records) {
+/**
+ * Компактный словарь переопределений для передачи в браузер.
+ *
+ * Для русского языка: `{ [oldText]: newText }`.
+ * Для других языков (`en`, `uk`, `kk`): подставляет ночной перевод `entry.i18n[lang]`
+ * (если он уже готов) и дублирует ключ по прежнему переводу `baseDict[oldText]`,
+ * чтобы `applyUiTextOverrides` находил и уже переведённые на этапе сборки узлы HTML.
+ */
+export function overridesToMap(records, lang = 'ru', baseDict = null) {
 	const map = {};
+	const foreign = Boolean(lang && lang !== 'ru');
 
 	for (const [key, entry] of Object.entries(records ?? {})) {
-		if (typeof entry?.newText === 'string' && entry.newText !== key) {
+		if (typeof entry?.newText !== 'string' || entry.newText === key) {
+			continue;
+		}
+
+		if (!foreign) {
 			map[key] = entry.newText;
+			continue;
+		}
+
+		const value = entry.newText === ''
+			? ''
+			: (entry.i18n?.[lang] || entry.newText);
+
+		map[key] = value;
+
+		const oldTranslated = baseDict && Object.hasOwn(baseDict, key) ? baseDict[key] : null;
+
+		if (typeof oldTranslated === 'string' && oldTranslated && oldTranslated !== key && !Object.hasOwn(map, oldTranslated)) {
+			map[oldTranslated] = value;
 		}
 	}
 
