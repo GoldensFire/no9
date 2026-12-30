@@ -2,7 +2,6 @@
 //   • URL-кнопка быстрого входа в войс с живым счётчиком (N/M);
 //   • URL-кнопка «🎮 Лобби SIGame», если в тексте есть ссылка sigame.vladimirkhil.com;
 //   • кнопка «✏️ Дополнить» (Discord Modal) для правки webhook-сообщения автором;
-//   • кнопка «✅ Набрано» / «🔄 Открыть набор снова» (в течение 30 мин);
 //   • живое автообновление по VoiceStateUpdate и закрытие пустой комнаты через 30 с;
 //   • анти-абуз «пинганул и ливнул из пустого войса» (проверка через 45 с);
 //   • подсказка новичкам про отдельную роль @Ведущий.
@@ -29,6 +28,12 @@ function truncateLabel(str, maxLen) {
 	const s = String(str ?? '').trim();
 	if (s.length <= maxLen) return s;
 	return `${s.slice(0, Math.max(1, maxLen - 1))}…`;
+}
+
+function renderTemplate(tpl, vars) {
+	return String(tpl ?? '').replace(/\{(\w+)\}/g, (_m, key) => (
+		vars[key] !== undefined && vars[key] !== null ? String(vars[key]) : ''
+	));
 }
 
 function countVoiceHumans(voiceChannel) {
@@ -78,50 +83,52 @@ function canEditGather(interaction, gather, config) {
 	return false;
 }
 
-export function buildVoiceButtonLabel(voiceName, count, userLimit, isFull) {
-	const countPart = userLimit > 0 ? `(${count}/${userLimit})` : `(${count} чел.)`;
-	const prefix = isFull ? '🟢 ' : '🔊 Зайти · ';
-	const maxNameLen = Math.max(8, 80 - prefix.length - countPart.length - 1);
-	return `${prefix}${truncateLabel(voiceName || 'Войс', maxNameLen)} ${countPart}`;
+export function buildVoiceButtonLabel(voiceName, count, userLimit, isFull, messages = {}) {
+	const countText = userLimit > 0 ? `${count}/${userLimit}` : `${count} чел.`;
+	const tpl = isFull
+		? (messages.gatherBtnVoiceFull || '🟢 {voice} ({count})')
+		: (messages.gatherBtnVoice || '🔊 Зайти · {voice} ({count})');
+	const shellLen = renderTemplate(tpl, { voice: '', count: countText }).length;
+	const maxNameLen = Math.max(8, 80 - shellLen);
+	const label = renderTemplate(tpl, {
+		voice: truncateLabel(voiceName || 'Войс', maxNameLen),
+		count: countText,
+	});
+	return truncateLabel(label, 80);
 }
 
 export function renderGatherMessage({
 	gather,
 	count = 0,
 	userLimit = 0,
+	messages = {},
 }) {
 	const isFull = gather.status === 'full' || (gather.status === 'open' && userLimit > 0 && count >= userLimit);
 	const voiceName = gather.voice_name || 'Войс';
 
 	const extraLines = [];
-	const metaParts = [];
 	const roomInfo = String(gather.room_info ?? '').trim();
-	const packPassword = String(gather.pack_password ?? '').trim();
+	const roomText = roomInfo.replace(SIGAME_LOBBY_RE, '').trim();
+	const password = String(gather.pack_password ?? '').trim();
+	const packName = String(gather.pack_name ?? '').trim();
 
-	if (roomInfo && !SIGAME_LOBBY_RE.test(roomInfo)) {
-		metaParts.push(`🎮 Комната: **${roomInfo}**`);
+	if (roomText) {
+		extraLines.push(renderTemplate(messages.gatherRoomMeta || '🎮 Комната: **{room}**', { room: roomText }));
 	}
-	if (packPassword) {
-		metaParts.push(`🔑 Пароль / пак: **${packPassword}**`);
+	if (password) {
+		extraLines.push(renderTemplate(messages.gatherPasswordMeta || '🔑 Пароль: **{password}**', { password }));
 	}
-	if (metaParts.length > 0) {
-		extraLines.push(metaParts.join(' · '));
+	if (packName) {
+		extraLines.push(renderTemplate(messages.gatherPackMeta || '📦 Пак: **{pack}**', { pack: packName }));
 	}
 
+	// Отдельную строку статуса для открытого/заполненного сбора под пингом НЕ пишем —
+	// живой счётчик (в т.ч. 🟢 при заполнении) уже есть прямо на кнопке входа в войс.
 	let statusLine = '';
-	if (gather.status === 'closed') {
-		statusLine = '-# 🟢 Набрано · игра началась';
-	} else if (gather.status === 'finished') {
-		statusLine = '-# ⚪ Сбор завершён';
+	if (gather.status === 'finished') {
+		statusLine = messages.gatherStatusFinished || '-# ⚪ Сбор завершён';
 	} else if (gather.status === 'ghost_left') {
-		statusLine = '-# ⚠️ Автор покинул войс — комната пуста';
-	} else if (gather.voice_id) {
-		if (isFull) {
-			statusLine = `-# 🟢 Комната заполнена (${count}/${userLimit})`;
-		} else {
-			const countText = userLimit > 0 ? `${count}/${userLimit}` : `${count} чел.`;
-			statusLine = `-# 🔊 ${voiceName} · ${countText} в войсе`;
-		}
+		statusLine = messages.gatherStatusGhost || '-# ⚠️ Автор покинул войс — комната пуста';
 	}
 
 	if (statusLine) {
@@ -136,6 +143,9 @@ export function renderGatherMessage({
 	}
 	const content = `${baseText}${suffix}`;
 
+	const btnLobby = truncateLabel(messages.gatherBtnLobby || '🎮 Лобби SIGame', 80);
+	const btnEdit = truncateLabel(messages.gatherBtnEdit || '✏️ Дополнить', 80);
+
 	const buttons = [];
 	if (gather.status === 'open' || gather.status === 'full') {
 		if (gather.voice_id && gather.guild_id) {
@@ -143,7 +153,7 @@ export function renderGatherMessage({
 				type: 2,
 				style: 5, // Link
 				url: `https://discord.com/channels/${gather.guild_id}/${gather.voice_id}`,
-				label: buildVoiceButtonLabel(voiceName, count, userLimit, isFull),
+				label: buildVoiceButtonLabel(voiceName, count, userLimit, isFull, messages),
 			});
 		}
 		if (gather.lobby_url) {
@@ -151,37 +161,21 @@ export function renderGatherMessage({
 				type: 2,
 				style: 5, // Link
 				url: gather.lobby_url,
-				label: '🎮 Лобби SIGame',
-			});
-		}
-		buttons.push(
-			{
-				type: 2,
-				style: 2, // Secondary
-				custom_id: `gather:edit:${gather.id}`,
-				label: '✏️ Дополнить',
-			},
-			{
-				type: 2,
-				style: 3, // Success
-				custom_id: `gather:close:${gather.id}`,
-				label: '✅ Набрано',
-			},
-		);
-	} else if (gather.status === 'closed') {
-		if (gather.lobby_url) {
-			buttons.push({
-				type: 2,
-				style: 5, // Link
-				url: gather.lobby_url,
-				label: '🎮 Лобби SIGame',
+				label: btnLobby,
 			});
 		}
 		buttons.push({
 			type: 2,
 			style: 2, // Secondary
-			custom_id: `gather:reopen:${gather.id}`,
-			label: '🔄 Открыть набор снова',
+			custom_id: `gather:edit:${gather.id}`,
+			label: btnEdit,
+		});
+	} else if (gather.status === 'closed' && gather.lobby_url) {
+		buttons.push({
+			type: 2,
+			style: 5, // Link
+			url: gather.lobby_url,
+			label: btnLobby,
 		});
 	}
 
@@ -238,7 +232,12 @@ export function createGatherTracker({
 		if (!hook || typeof hook.editMessage !== 'function') {
 			return false;
 		}
-		const { content, components } = renderGatherMessage({ gather, count, userLimit });
+		const { content, components } = renderGatherMessage({
+			gather,
+			count,
+			userLimit,
+			messages: getConfig().messages ?? {},
+		});
 		try {
 			await hook.editMessage(gather.message_id, {
 				content,
@@ -287,6 +286,7 @@ export function createGatherTracker({
 			base_text: rewrittenContent,
 			room_info: '',
 			pack_password: '',
+			pack_name: '',
 			lobby_url: lobbyUrl,
 			status,
 		};
@@ -295,6 +295,7 @@ export function createGatherTracker({
 			gather: draftGather,
 			count,
 			userLimit,
+			messages: getConfig().messages ?? {},
 		});
 
 		return {
@@ -338,8 +339,13 @@ export function createGatherTracker({
 
 			const textCh = await fetchGuildChannel(guild, gather.channel_id);
 			if (textCh && typeof textCh.send === 'function') {
+				const msgs = getConfig().messages ?? {};
+				const noticeText = renderTemplate(
+					msgs.gatherGhostNotice || '{user}, вы пинганули игроков и сразу вышли из войса — сбор помечен как пустой.',
+					{ user: `<@${gather.author_id}>`, voice: gather.voice_name },
+				);
 				const notice = await textCh.send({
-					content: `<@${gather.author_id}>, вы пинганули игроков и сразу вышли из войса — сбор помечен как пустой.`,
+					content: noticeText,
 					allowedMentions: { parse: [], users: [gather.author_id] },
 				}).catch(() => null);
 				if (notice) {
@@ -404,6 +410,7 @@ export function createGatherTracker({
 			baseText: prepared.draftGather.base_text,
 			roomInfo: '',
 			packPassword: '',
+			packName: '',
 			lobbyUrl: prepared.draftGather.lobby_url,
 			roleIds: (matchedItems ?? []).map(m => m.role.realRoleId).filter(Boolean),
 			status: prepared.draftGather.status,
@@ -427,8 +434,13 @@ export function createGatherTracker({
 		if (gCfg.hostTipEnabled !== false) {
 			const hasComboRole = (matchedItems ?? []).some(m => m.role?.kind === 'combo');
 			if (!hasComboRole && asksForHost(record.baseText)) {
+				const msgs = config.messages ?? {};
+				const tipText = renderTemplate(
+					msgs.gatherHostTip || '💡 {user}, подсказка: для поиска ведущего на сервере есть отдельная роль **@Ведущий** — её можно пинговать вместе с 1 игровой ролью.',
+					{ user: `<@${record.authorId}>` },
+				);
 				const tip = await message.channel?.send?.({
-					content: `💡 <@${record.authorId}>, подсказка: для поиска ведущего на сервере есть отдельная роль **@Ведущий** — её можно пинговать вместе с 1 игровой ролью.`,
+					content: tipText,
 					allowedMentions: { parse: [], users: [record.authorId] },
 				}).catch(() => null);
 				if (tip) {
@@ -582,6 +594,7 @@ export function createGatherTracker({
 		if (!gatherId) return false;
 
 		const gather = db.getActiveGather(gatherId);
+		const msgs = config.messages ?? {};
 		if (!gather) {
 			await interaction.reply?.({ content: 'Этот сбор уже устарел или не найден.', flags: EPHEMERAL_FLAG }).catch(() => {});
 			return true;
@@ -590,11 +603,11 @@ export function createGatherTracker({
 		// 1. Кнопка «✏️ Дополнить» -> открываем Modal
 		if (op === 'edit') {
 			if (gather.status === 'finished' || gather.status === 'ghost_left') {
-				await interaction.reply?.({ content: 'Этот сбор уже завершён.', flags: EPHEMERAL_FLAG }).catch(() => {});
+				await interaction.reply?.({ content: msgs.gatherAlreadyFinished || 'Этот сбор уже завершён.', flags: EPHEMERAL_FLAG }).catch(() => {});
 				return true;
 			}
 			if (!canEditGather(interaction, gather, config)) {
-				await interaction.reply?.({ content: 'Редактировать сбор может только его автор.', flags: EPHEMERAL_FLAG }).catch(() => {});
+				await interaction.reply?.({ content: msgs.gatherOnlyAuthorEdit || 'Редактировать сбор может только его автор.', flags: EPHEMERAL_FLAG }).catch(() => {});
 				return true;
 			}
 			await interaction.showModal?.({
@@ -631,12 +644,25 @@ export function createGatherTracker({
 						components: [{
 							type: 4,
 							custom_id: 'pack_password',
-							label: 'Пароль / название пака',
+							label: 'Пароль',
+							style: 1, // Short
+							required: false,
+							max_length: 100,
+							placeholder: 'Например: 1234',
+							value: String(gather.pack_password ?? '').slice(0, 100),
+						}],
+					},
+					{
+						type: 1,
+						components: [{
+							type: 4,
+							custom_id: 'pack_name',
+							label: 'Название пака',
 							style: 1, // Short
 							required: false,
 							max_length: 150,
-							placeholder: 'Например: 1234 · Солянка #42',
-							value: String(gather.pack_password ?? '').slice(0, 150),
+							placeholder: 'Например: Солянка #42',
+							value: String(gather.pack_name ?? '').slice(0, 150),
 						}],
 					},
 				],
@@ -647,13 +673,21 @@ export function createGatherTracker({
 		// 2. Отправка Modal «Дополнить сбор»
 		if (op === 'edit_modal') {
 			if (!canEditGather(interaction, gather, config)) {
-				await interaction.reply?.({ content: 'Редактировать сбор может только его автор.', flags: EPHEMERAL_FLAG }).catch(() => {});
+				await interaction.reply?.({ content: msgs.gatherOnlyAuthorEdit || 'Редактировать сбор может только его автор.', flags: EPHEMERAL_FLAG }).catch(() => {});
 				return true;
 			}
-			const nextBaseText = String(interaction.fields?.getTextInputValue?.('base_text') ?? '').trim();
-			const nextRoomInfo = String(interaction.fields?.getTextInputValue?.('room_info') ?? '').trim();
-			const nextPackPassword = String(interaction.fields?.getTextInputValue?.('pack_password') ?? '').trim();
-			const combined = `${nextBaseText}\n${nextRoomInfo}\n${nextPackPassword}`;
+			const readField = key => {
+				try {
+					return String(interaction.fields?.getTextInputValue?.(key) ?? '').trim();
+				} catch {
+					return '';
+				}
+			};
+			const nextBaseText = readField('base_text');
+			const nextRoomInfo = readField('room_info');
+			const nextPackPassword = readField('pack_password');
+			const nextPackName = readField('pack_name');
+			const combined = `${nextBaseText}\n${nextRoomInfo}\n${nextPackPassword}\n${nextPackName}`;
 
 			// Запрещаем дописывать @everyone / @here и новые упоминания ролей
 			const origRoles = new Set(extractMentionedRoleIds({ content: gather.base_text }));
@@ -661,7 +695,7 @@ export function createGatherTracker({
 			const addedNewRole = nextRoles.some(id => !origRoles.has(id));
 			if (/@(?:everyone|here)\b/i.test(combined) || addedNewRole) {
 				await interaction.reply?.({
-					content: 'Нельзя добавлять новые упоминания ролей, `@everyone` или `@here` при редактировании сбора.',
+					content: msgs.gatherEditForbiddenPing || 'Нельзя добавлять новые упоминания ролей, @everyone или @here при редактировании сбора.',
 					flags: EPHEMERAL_FLAG,
 				}).catch(() => {});
 				return true;
@@ -672,7 +706,7 @@ export function createGatherTracker({
 				const foreign = await inviteHandler.findForeignInviteInText(combined, interaction.guild, interaction.client);
 				if (foreign) {
 					await interaction.reply?.({
-						content: 'Приглашения на другие серверы Discord запрещены.',
+						content: msgs.gatherEditForbiddenInvite || 'Приглашения на другие серверы Discord запрещены.',
 						flags: EPHEMERAL_FLAG,
 					}).catch(() => {});
 					return true;
@@ -684,6 +718,7 @@ export function createGatherTracker({
 				baseText: nextBaseText || gather.base_text,
 				roomInfo: nextRoomInfo,
 				packPassword: nextPackPassword,
+				packName: nextPackName,
 				lobbyUrl: nextLobbyUrl,
 				updatedAt: nowFn(),
 			});
@@ -694,57 +729,13 @@ export function createGatherTracker({
 			const userLimit = Number(voiceCh?.userLimit ?? 0);
 			await editGatherWebhookMessage(guild, updated, { count, userLimit });
 
-			await interaction.reply?.({ content: '✅ Сбор обновлён.', flags: EPHEMERAL_FLAG }).catch(() => {});
+			await interaction.reply?.({ content: msgs.gatherUpdated || '✅ Сбор обновлён.', flags: EPHEMERAL_FLAG }).catch(() => {});
 			return true;
 		}
 
-		// 3. Кнопка «✅ Набрано»
-		if (op === 'close') {
-			if (!canEditGather(interaction, gather, config)) {
-				await interaction.reply?.({ content: 'Закрыть сбор может только его автор или модератор.', flags: EPHEMERAL_FLAG }).catch(() => {});
-				return true;
-			}
-			cancelEmptyClose(gatherId);
-			const now = nowFn();
-			const updated = db.updateActiveGather(gatherId, {
-				status: 'closed',
-				closedAt: now,
-				updatedAt: now,
-			});
-			await editGatherWebhookMessage(interaction.guild || getGuild?.(), updated);
-			await interaction.reply?.({ content: '🟢 Сбор отмечен как набранный.', flags: EPHEMERAL_FLAG }).catch(() => {});
-			return true;
-		}
-
-		// 4. Кнопка «🔄 Открыть набор снова»
-		if (op === 'reopen') {
-			if (!canEditGather(interaction, gather, config)) {
-				await interaction.reply?.({ content: 'Открыть набор снова может только автор сбора или модератор.', flags: EPHEMERAL_FLAG }).catch(() => {});
-				return true;
-			}
-			const reopenMs = Math.max(1, Number(config.gather?.reopenWindowMin || 30)) * 60_000;
-			const now = nowFn();
-			if (gather.closed_at && now - gather.closed_at > reopenMs) {
-				await interaction.reply?.({
-					content: `Окно повторного открытия (${Math.max(1, Number(config.gather?.reopenWindowMin || 30))} мин) уже истекло.`,
-					flags: EPHEMERAL_FLAG,
-				}).catch(() => {});
-				return true;
-			}
-
-			const guild = interaction.guild || getGuild?.();
-			const voiceCh = gather.voice_id ? await fetchGuildChannel(guild, gather.voice_id) : null;
-			const count = countVoiceHumans(voiceCh);
-			const userLimit = Number(voiceCh?.userLimit ?? 0);
-			const nextStatus = gather.voice_id && userLimit > 0 && count >= userLimit ? 'full' : 'open';
-
-			const updated = db.updateActiveGather(gatherId, {
-				status: nextStatus,
-				closedAt: null,
-				updatedAt: now,
-			});
-			await editGatherWebhookMessage(guild, updated, { count, userLimit });
-			await interaction.reply?.({ content: '🔄 Набор снова открыт (без повторного пинга ролей).', flags: EPHEMERAL_FLAG }).catch(() => {});
+		// Устаревшие кнопки «Набрано» / «Открыть набор снова» со старых сообщений
+		if (op === 'close' || op === 'reopen') {
+			await interaction.reply?.({ content: 'Эта кнопка больше не используется.', flags: EPHEMERAL_FLAG }).catch(() => {});
 			return true;
 		}
 

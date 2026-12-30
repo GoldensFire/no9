@@ -98,7 +98,12 @@ export function normalizeConfig(raw = {}, base = loadDefaultConfig()) {
 	const messages = { ...base.messages };
 	for (const key of Object.keys(base.messages)) {
 		if (typeof messagesIn[key] === 'string' && messagesIn[key].trim()) {
-			messages[key] = messagesIn[key].trim().slice(0, 500);
+			const val = messagesIn[key].trim().slice(0, 1500);
+			// Автомиграция старого объединённого дефолта «Пароль / пак» на раздельный шаблон «Пак»
+			if (key === 'gatherPackMeta' && val === '🔑 Пароль / пак: **{pack}**') {
+				continue;
+			}
+			messages[key] = val;
 		}
 	}
 
@@ -162,7 +167,6 @@ export function normalizeConfig(raw = {}, base = loadDefaultConfig()) {
 			updateDebounceSec: clampInt(gatherIn.updateDebounceSec, 0, 120, base.gather?.updateDebounceSec ?? 12),
 			emptyCloseSec: clampInt(gatherIn.emptyCloseSec, 0, 600, base.gather?.emptyCloseSec ?? 30),
 			maxActiveHours: clampInt(gatherIn.maxActiveHours, 1, 24, base.gather?.maxActiveHours ?? 2),
-			reopenWindowMin: clampInt(gatherIn.reopenWindowMin, 1, 240, base.gather?.reopenWindowMin ?? 30),
 			ghostCheckSec: clampInt(gatherIn.ghostCheckSec, 0, 600, base.gather?.ghostCheckSec ?? 45),
 			ghostAlertThreshold: clampInt(gatherIn.ghostAlertThreshold, 2, 20, base.gather?.ghostAlertThreshold ?? 3),
 			ghostAlertWindowDays: clampInt(gatherIn.ghostAlertWindowDays, 1, 30, base.gather?.ghostAlertWindowDays ?? 7),

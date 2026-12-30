@@ -97,6 +97,7 @@ CREATE TABLE IF NOT EXISTS active_gathers (
 	base_text TEXT NOT NULL DEFAULT '',
 	room_info TEXT NOT NULL DEFAULT '',
 	pack_password TEXT NOT NULL DEFAULT '',
+	pack_name TEXT NOT NULL DEFAULT '',
 	lobby_url TEXT NOT NULL DEFAULT '',
 	role_ids TEXT NOT NULL DEFAULT '[]',
 	status TEXT NOT NULL DEFAULT 'open',
@@ -132,6 +133,11 @@ export function openBotDb(dbPath) {
 	db.exec('PRAGMA synchronous = NORMAL;');
 	db.exec('PRAGMA busy_timeout = 5000;');
 	db.exec(SCHEMA_SQL);
+
+	const gatherCols = new Set(db.prepare('PRAGMA table_info(active_gathers)').all().map(c => c.name));
+	if (!gatherCols.has('pack_name')) {
+		db.exec("ALTER TABLE active_gathers ADD COLUMN pack_name TEXT NOT NULL DEFAULT ''");
+	}
 
 	const stmts = {
 		getCooldown: db.prepare(`
@@ -515,9 +521,9 @@ export function openBotDb(dbPath) {
 			INSERT INTO active_gathers (
 				id, guild_id, channel_id, message_id, webhook_id,
 				author_id, author_tag, voice_id, voice_name,
-				base_text, room_info, pack_password, lobby_url,
+				base_text, room_info, pack_password, pack_name, lobby_url,
 				role_ids, status, closed_at, created_at, updated_at
-			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`).run(
 			String(g.id),
 			String(g.guildId ?? ''),
@@ -531,6 +537,7 @@ export function openBotDb(dbPath) {
 			String(g.baseText ?? ''),
 			String(g.roomInfo ?? ''),
 			String(g.packPassword ?? ''),
+			String(g.packName ?? ''),
 			String(g.lobbyUrl ?? ''),
 			JSON.stringify(g.roleIds ?? []),
 			String(g.status ?? 'open'),
@@ -553,6 +560,7 @@ export function openBotDb(dbPath) {
 			base_text: patch.baseText !== undefined ? String(patch.baseText) : cur.base_text,
 			room_info: patch.roomInfo !== undefined ? String(patch.roomInfo) : cur.room_info,
 			pack_password: patch.packPassword !== undefined ? String(patch.packPassword) : cur.pack_password,
+			pack_name: patch.packName !== undefined ? String(patch.packName) : (cur.pack_name ?? ''),
 			lobby_url: patch.lobbyUrl !== undefined ? String(patch.lobbyUrl) : cur.lobby_url,
 			status: patch.status !== undefined ? String(patch.status) : cur.status,
 			closed_at: patch.closedAt !== undefined ? (patch.closedAt === null ? null : Math.trunc(Number(patch.closedAt))) : cur.closed_at,
@@ -561,13 +569,14 @@ export function openBotDb(dbPath) {
 		db.prepare(`
 			UPDATE active_gathers
 			SET voice_name = ?, base_text = ?, room_info = ?, pack_password = ?,
-			    lobby_url = ?, status = ?, closed_at = ?, updated_at = ?
+			    pack_name = ?, lobby_url = ?, status = ?, closed_at = ?, updated_at = ?
 			WHERE id = ?
 		`).run(
 			next.voice_name,
 			next.base_text,
 			next.room_info,
 			next.pack_password,
+			next.pack_name,
 			next.lobby_url,
 			next.status,
 			next.closed_at,

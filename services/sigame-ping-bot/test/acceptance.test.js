@@ -1037,25 +1037,28 @@ test('Волна 1.3: обогащение сборов (кнопка войса
 		const res = await pingHandler.handleMessage(built.msg);
 		assert.equal(res.result, 'ok');
 		assert.equal(hookSends.length, 1);
-		assert.match(hookSends[0].content, /-# 🔊 Солянка 2 · 2\/6 в войсе/);
+		// Лишней строки «🔊 Солянка 2 · 2/6 в войсе» под пингом быть не должно — счётчик только на кнопке
+		assert.equal(hookSends[0].content.includes('в войсе'), false);
+		assert.equal(hookSends[0].components[0].components.length, 2);
 		assert.equal(hookSends[0].components[0].components[0].label, '🔊 Зайти · Солянка 2 (2/6)');
 		assert.equal(hookSends[0].components[0].components[1].label, '✏️ Дополнить');
-		assert.equal(hookSends[0].components[0].components[2].label, '✅ Набрано');
+		// Кнопок «Набрано» и «Открыть набор снова» быть не должно
+		assert.equal(hookSends[0].components[0].components.some(b => /Набрано|Открыть набор/.test(b.label)), false);
 		// Подсказка про @Ведущий отправлена
 		assert.equal(searchSent.length, 1);
 		assert.match(searchSent[0].payload.content, /@Ведущий/);
 
 		const gatherId = hookSends[0].components[0].components[1].custom_id.split(':')[2];
 
-		// 2. Живое обновление при заполнении комнаты 6/6
+		// 2. Живое обновление при заполнении комнаты 6/6: счётчик только на кнопке, без строки «Комната заполнена»
 		for (let i = 3; i <= 6; i++) {
 			voiceMembers.set(`70000000000000000${i}`, { id: `70000000000000000${i}`, user: { bot: false } });
 		}
 		await gatherTracker.syncVoiceGatherNow(gatherId);
-		assert.match(webhookEdits.at(-1).payload.content, /-# 🟢 Комната заполнена \(6\/6\)/);
+		assert.equal(webhookEdits.at(-1).payload.content.includes('Комната заполнена'), false);
 		assert.equal(webhookEdits.at(-1).payload.components[0].components[0].label, '🟢 Солянка 2 (6/6)');
 
-		// 3. Кнопка ✏️ Дополнить: чужому юзеру отказ, автору — Modal
+		// 3. Кнопка ✏️ Дополнить: чужому юзеру отказ, автору — Modal с отдельными полями Пароль и Название пака
 		const otherReplies = [];
 		await gatherTracker.handleInteraction({
 			customId: `gather:edit:${gatherId}`,
@@ -1076,8 +1079,11 @@ test('Волна 1.3: обогащение сборов (кнопка войса
 		});
 		assert.equal(modals.length, 1);
 		assert.equal(modals[0].custom_id, `gather:edit_modal:${gatherId}`);
+		assert.equal(modals[0].components.length, 4);
+		assert.equal(modals[0].components[2].components[0].custom_id, 'pack_password');
+		assert.equal(modals[0].components[3].components[0].custom_id, 'pack_name');
 
-		// 4. Отправка Modal: попытка вставить @everyone отклоняется; валидное дополнение сохраняется + кнопка Лобби SIGame
+		// 4. Отправка Modal: попытка вставить @everyone отклоняется; валидное дополнение сохраняется на раздельных строках + кнопка Лобби SIGame
 		const badModalReplies = [];
 		await gatherTracker.handleInteraction({
 			customId: `gather:edit_modal:${gatherId}`,
@@ -1102,40 +1108,43 @@ test('Волна 1.3: обогащение сборов (кнопка войса
 			fields: {
 				getTextInputValue: k => ({
 					base_text: `Го в пак <@&${R_SOLYANKA_REAL}>, нужен ведущий!`,
-					room_info: 'https://sigame.vladimirkhil.com/?gameId=777',
-					pack_password: '1234 · Солянка #42',
+					room_info: 'why https://sigame.vladimirkhil.com/?gameId=777',
+					pack_password: '1234',
+					pack_name: 'Бездушная малая солянка',
 				}[k] || ''),
 			},
 			reply: async p => okModalReplies.push(p),
 		});
 		assert.match(okModalReplies[0].content, /Сбор обновлён/);
 		const editAfterModal = webhookEdits.at(-1).payload;
-		assert.match(editAfterModal.content, /Пароль \/ пак: \*\*1234 · Солянка #42\*\*/);
+		const linesAfterModal = editAfterModal.content.split('\n');
+		assert.ok(linesAfterModal.includes('🎮 Комната: **why**'));
+		assert.ok(linesAfterModal.includes('🔑 Пароль: **1234**'));
+		assert.ok(linesAfterModal.includes('📦 Пак: **Бездушная малая солянка**'));
+		assert.equal(editAfterModal.content.includes('Набрано · игра началась'), false);
 		assert.equal(editAfterModal.components[0].components[1].label, '🎮 Лобби SIGame');
+		assert.equal(editAfterModal.components[0].components.length, 3);
 		assert.deepEqual(editAfterModal.allowedMentions, { parse: [] });
 
-		// 5. Кнопка ✅ Набрано и 🔄 Открыть набор снова (в пределах 30 мин и после 31 мин)
+		// 5. Устаревшие кнопки close/reopen со старых сообщений отвечают безопасно и не рисуют «Набрано · игра началась»
+		const legacyReplies = [];
 		await gatherTracker.handleInteraction({
 			customId: `gather:close:${gatherId}`,
 			guild: h.guild,
 			user: { id: AUTHOR_ID },
 			member: { roles: { cache: new Set() } },
-			reply: async () => {},
+			reply: async p => legacyReplies.push(p),
 		});
-		assert.match(webhookEdits.at(-1).payload.content, /-# 🟢 Набрано · игра началась/);
-		assert.ok(webhookEdits.at(-1).payload.components[0].components.some(b => b.label === '🔄 Открыть набор снова'));
-
-		// Открываем снова через 5 мин -> успех
-		now += 5 * 60_000;
-		const reopenReplies = [];
 		await gatherTracker.handleInteraction({
 			customId: `gather:reopen:${gatherId}`,
 			guild: h.guild,
 			user: { id: AUTHOR_ID },
 			member: { roles: { cache: new Set() } },
-			reply: async p => reopenReplies.push(p),
+			reply: async p => legacyReplies.push(p),
 		});
-		assert.match(reopenReplies[0].content, /снова открыт/);
+		assert.equal(legacyReplies.length, 2);
+		assert.match(legacyReplies[0].content, /больше не используется/);
+		assert.match(legacyReplies[1].content, /больше не используется/);
 
 		// 6. Анти-абуз «пинганул и ливнул»: если тиммейты остались -> не абуз; если пусто -> ghost_left + на 3-й раз алерт в #модерация
 		voiceMembers.delete(AUTHOR_ID);

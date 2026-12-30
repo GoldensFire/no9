@@ -38,6 +38,17 @@ function sanitizeExcerpt(raw, maxLen = 110) {
 	return clean.length > maxLen ? `${clean.slice(0, maxLen - 1)}…` : clean;
 }
 
+function renderTemplate(tpl, vars) {
+	return String(tpl ?? '').replace(/\{(\w+)\}/g, (_m, key) => (
+		vars[key] !== undefined && vars[key] !== null ? String(vars[key]) : ''
+	));
+}
+
+function truncateLabel(str, maxLen = 80) {
+	const s = String(str ?? '').trim();
+	return s.length <= maxLen ? s : `${s.slice(0, Math.max(1, maxLen - 1))}…`;
+}
+
 function canModerateInteraction(interaction, config) {
 	if (!interaction?.guild || !interaction.user) return false;
 	if (interaction.guild.ownerId && interaction.user.id === interaction.guild.ownerId) {
@@ -97,11 +108,13 @@ function fmtProbeShort(probe) {
 	return `🔴 Ошибка (${probe.error || `HTTP ${probe.status}`})`;
 }
 
-export function buildHealthEmbed(health, outageState) {
+export function buildHealthEmbed(health, outageState, messages = {}) {
 	const allOk = Boolean(health?.ok) && !outageState?.active;
 	const title = outageState?.active
-		? '🔴 Активен режим сбоя серверов SIGame'
-		: (health?.ok ? '🟢 Серверы SIGame работают штатно' : '🟠 Обнаружены проблемы на серверах SIGame');
+		? (messages.sigameOutageTitle || '🔴 Активен режим сбоя серверов SIGame')
+		: (health?.ok
+			? (messages.sigameOkTitle || '🟢 Серверы SIGame работают штатно')
+			: (messages.sigameWarnTitle || '🟠 Обнаружены проблемы на серверах SIGame'));
 
 	const lines = [
 		`• **API серверов:** ${fmtProbeShort(health?.api)}${health?.api?.ok ? ` (узлов: ${health.api.nodes})` : ''}`,
@@ -125,8 +138,9 @@ export function buildHealthEmbed(health, outageState) {
 	};
 }
 
-export function buildOutageCardPayload({ state, health, subCount, resolved = false, endedAt = null, comment = '' }) {
+export function buildOutageCardPayload({ state, health, subCount, resolved = false, endedAt = null, comment = '', messages = {} }) {
 	const startUnix = Math.floor((state.startedAt || Date.now()) / 1000);
+	const btnSubLabel = truncateLabel(messages.outageBtnSub || '🔔 Уведомить, когда починят');
 
 	if (resolved) {
 		const endTs = endedAt || Date.now();
@@ -139,7 +153,7 @@ export function buildOutageCardPayload({ state, health, subCount, resolved = fal
 		if (comment) lines.push(`**Комментарий:** ${comment}`);
 		return {
 			embeds: [{
-				title: '🟢 Сбой завершён',
+				title: messages.outageResolvedTitle || '🟢 Сбой завершён',
 				color: 0x2ecc71,
 				description: lines.join('\n'),
 				timestamp: new Date(endTs).toISOString(),
@@ -150,7 +164,7 @@ export function buildOutageCardPayload({ state, health, subCount, resolved = fal
 					type: 2,
 					style: 1,
 					custom_id: 'sigame:sub',
-					label: '🔔 Уведомить, когда починят',
+					label: btnSubLabel,
 					disabled: true,
 				}],
 			}],
@@ -162,12 +176,11 @@ export function buildOutageCardPayload({ state, health, subCount, resolved = fal
 	const apiShort = health ? (health.api?.ok ? `🟢 OK (${health.api.ms} мс)` : '🔴 Ошибка') : '⚪ Проверка…';
 	const contentShort = health ? (health.content?.ok ? `🟢 OK (${health.content.ms} мс)` : '🔴 Ошибка') : '⚪ Проверка…';
 
+	const bodyTpl = messages.outageBody
+		|| 'Сейчас серверы SIGame работают нестабильно или недоступны{reason}.\n\n• **Ваш пак не сломан** — проблема на стороне серверов игры.\n• **Не тегайте разработчика** — о проблеме уже известно (прямые упоминания временно удаляются).\n• Нажмите кнопку ниже — бот упомянет вас, как только серверы снова заработают.';
+
 	const lines = [
-		`Сейчас серверы SIGame работают нестабильно или недоступны${reasonPart}.`,
-		'',
-		'• **Ваш пак не сломан** — проблема на стороне серверов игры.',
-		'• **Не тегайте разработчика** — о проблеме уже известно (прямые упоминания временно удаляются).',
-		'• Нажмите кнопку ниже — бот упомянет вас, как только серверы снова заработают.',
+		renderTemplate(bodyTpl, { reason: reasonPart }),
 		'',
 		`**Статус:** API ${apiShort} · Контент ${contentShort} · Начало: <t:${startUnix}:R>`,
 		`**Ждут восстановления:** ${subCount} чел.`,
@@ -175,7 +188,7 @@ export function buildOutageCardPayload({ state, health, subCount, resolved = fal
 
 	return {
 		embeds: [{
-			title: '🔴 Наблюдаются сбои на серверах SIGame',
+			title: messages.outageTitle || '🔴 Наблюдаются сбои на серверах SIGame',
 			color: 0xe74c3c,
 			description: lines.join('\n'),
 			timestamp: new Date(state.startedAt || Date.now()).toISOString(),
@@ -186,7 +199,7 @@ export function buildOutageCardPayload({ state, health, subCount, resolved = fal
 				type: 2,
 				style: 1,
 				custom_id: 'sigame:sub',
-				label: '🔔 Уведомить, когда починят',
+				label: btnSubLabel,
 			}],
 		}],
 		allowedMentions: { parse: [] },
@@ -258,7 +271,7 @@ export function createSigameMonitor({
 		if (!guild) return;
 
 		const subCount = db.countOutageSubscribers();
-		const payload = buildOutageCardPayload({ state, health: lastHealth, subCount });
+		const payload = buildOutageCardPayload({ state, health: lastHealth, subCount, messages: getConfig().messages ?? {} });
 
 		for (const ref of state.pinnedMessages) {
 			const ch = await fetchGuildChannel(guild, ref.channelId);
@@ -308,7 +321,7 @@ export function createSigameMonitor({
 			pinnedMessages: [],
 		};
 
-		const payload = buildOutageCardPayload({ state: nextState, health: lastHealth, subCount: 0 });
+		const payload = buildOutageCardPayload({ state: nextState, health: lastHealth, subCount: 0, messages: getConfig().messages ?? {} });
 		const statusChannels = cfg.statusChannelIds ?? [];
 		const pinnedMessages = [];
 
@@ -365,6 +378,7 @@ export function createSigameMonitor({
 		lastAutoReplyByChannel.clear();
 
 		// 1. Открепляем и обновляем плашки
+		const msgs = getConfig().messages ?? {};
 		const resolvedPayload = buildOutageCardPayload({
 			state: prev,
 			health: lastHealth,
@@ -372,6 +386,7 @@ export function createSigameMonitor({
 			resolved: true,
 			endedAt: now,
 			comment: cleanComment,
+			messages: msgs,
 		});
 
 		const notifiedChannels = new Set();
@@ -399,8 +414,10 @@ export function createSigameMonitor({
 				if (!byChannel.has(chId)) byChannel.set(chId, []);
 			}
 
-			const header = `🟢 **Серверы SIGame снова работают!** *(простой: ${dur})*`
-				+ (cleanComment ? `\n${cleanComment}` : '');
+			const header = renderTemplate(
+				msgs.outageRecovered || '🟢 **Серверы SIGame снова работают!** *(простой: {duration})*',
+				{ duration: dur },
+			) + (cleanComment ? `\n${cleanComment}` : '');
 
 			for (const [chId, userIds] of byChannel) {
 				const ch = await fetchGuildChannel(targetGuild, chId);
@@ -414,8 +431,12 @@ export function createSigameMonitor({
 				for (let i = 0; i < userIds.length; i += MENTION_CHUNK_SIZE) {
 					const chunk = userIds.slice(i, i + MENTION_CHUNK_SIZE);
 					const mentions = chunk.map(id => `<@${id}>`).join(' ');
+					const mentionLine = renderTemplate(
+						msgs.outageRecoveredMentions || 'Уведомление для тех, кто нажимал 🔔: {mentions}',
+						{ mentions },
+					);
 					const content = i === 0
-						? `${header}\nУведомление для тех, кто нажимал 🔔: ${mentions}`
+						? `${header}\n${mentionLine}`
 						: `Уведомление 🔔 (продолжение): ${mentions}`;
 					await ch.send({
 						content,
@@ -528,7 +549,8 @@ export function createSigameMonitor({
 				return { handled: false, reason: 'autoreply_cooldown' };
 			}
 			lastAutoReplyByChannel.set(channelId, now);
-			const text = '🔴 Да, сейчас общий сбой серверов SIGame — ваш пак не сломан. Следите за закреплённым сообщением или нажмите «🔔 Уведомить, когда починят».';
+			const text = config.messages?.outageAutoReply
+				|| '🔴 Да, сейчас общий сбой серверов SIGame — ваш пак не сломан. Следите за закреплённым сообщением или нажмите «🔔 Уведомить, когда починят».';
 			if (typeof message.reply === 'function') {
 				await message.reply({ content: text, allowedMentions: { parse: [], repliedUser: true } }).catch(() => {});
 			} else {
@@ -582,8 +604,9 @@ export function createSigameMonitor({
 			return { handled: false, reason: 'no_staff_channel' };
 		}
 
+		const msgs = config.messages ?? {};
 		const embed = {
-			title: '⚠️ Возможный сбой SIGame (всплеск жалоб в чате)',
+			title: msgs.outageStaffAlertTitle || '⚠️ Возможный сбой SIGame (всплеск жалоб в чате)',
 			color: 0xe67e22,
 			description: [
 				`За последние ${Math.max(1, Number(cfg.spikeWindowMin || 10))} мин **${uniqueUsers.size} участников** сообщили об ошибках (${uniqueChannels.join(', ')}).`,
@@ -600,13 +623,13 @@ export function createSigameMonitor({
 					type: 2,
 					style: 4,
 					custom_id: 'sigame:staff_outage_on',
-					label: '🔴 Включить режим сбоя',
+					label: truncateLabel(msgs.outageStaffBtnOn || '🔴 Включить режим сбоя'),
 				},
 				{
 					type: 2,
 					style: 2,
 					custom_id: 'sigame:staff_ignore',
-					label: `🔕 Игнорировать ${ignoreMin} мин`,
+					label: truncateLabel(renderTemplate(msgs.outageStaffBtnIgnore || '🔕 Игнорировать {min} мин', { min: ignoreMin })),
 				},
 			],
 		}];
@@ -634,15 +657,16 @@ export function createSigameMonitor({
 				}
 				const health = await checkHealth();
 				const state = db.getOutageState();
+				const msgs = config.messages ?? {};
 				const payload = {
-					embeds: [buildHealthEmbed(health, state)],
+					embeds: [buildHealthEmbed(health, state, msgs)],
 					components: [{
 						type: 1,
 						components: [{
 							type: 2,
 							style: 2,
 							custom_id: 'sigame:share',
-							label: '📢 Показать в чат',
+							label: truncateLabel(msgs.sigameBtnShare || '📢 Показать в чат'),
 						}],
 					}],
 				};
@@ -745,9 +769,10 @@ export function createSigameMonitor({
 		// Кнопка «🔔 Уведомить, когда починят»
 		if (interaction.customId === 'sigame:sub') {
 			const state = db.getOutageState();
+			const msgs = config.messages ?? {};
 			if (!state.active) {
 				await interaction.reply?.({
-					content: '🟢 Сбой уже завершён — серверы SIGame снова работают.',
+					content: msgs.outageSubAlreadyEnded || '🟢 Сбой уже завершён — серверы SIGame снова работают.',
 					flags: EPHEMERAL_FLAG,
 				}).catch(() => {});
 				return true;
@@ -758,8 +783,8 @@ export function createSigameMonitor({
 			scheduleSubRefresh();
 			await interaction.reply?.({
 				content: added
-					? '🔔 Вы подписаны на уведомление. Как только серверы SIGame восстановятся, бот упомянет вас в этом канале.'
-					: '🔕 Подписка на уведомление отменена.',
+					? (msgs.outageSubAdded || '🔔 Вы подписаны на уведомление. Как только серверы SIGame восстановятся, бот упомянет вас в этом канале.')
+					: (msgs.outageSubRemoved || '🔕 Подписка на уведомление отменена.'),
 				flags: EPHEMERAL_FLAG,
 			}).catch(() => {});
 			return true;
@@ -769,18 +794,20 @@ export function createSigameMonitor({
 		if (interaction.customId === 'sigame:share') {
 			const health = lastHealth ?? await checkHealth();
 			const state = db.getOutageState();
+			const msgs = config.messages ?? {};
 			await interaction.channel?.send?.({
-				embeds: [buildHealthEmbed(health, state)],
+				embeds: [buildHealthEmbed(health, state, msgs)],
 				allowedMentions: { parse: [] },
 			}).catch(() => {});
+			const sharedText = msgs.sigameShared || '✅ Статус опубликован в чат.';
 			if (typeof interaction.update === 'function') {
 				await interaction.update({
-					content: '✅ Статус опубликован в чат.',
+					content: sharedText,
 					embeds: [],
 					components: [],
 				}).catch(() => {});
 			} else {
-				await interaction.reply?.({ content: '✅ Статус опубликован в чат.', flags: EPHEMERAL_FLAG }).catch(() => {});
+				await interaction.reply?.({ content: sharedText, flags: EPHEMERAL_FLAG }).catch(() => {});
 			}
 			return true;
 		}
