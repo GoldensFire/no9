@@ -38,6 +38,34 @@
     "warnOnFirst": true,
     "deleteOnRepeat": true
   },
+  "sigameMonitor": {
+    "enabled": true,
+    "checkIntervalSec": 150,
+    "failThreshold": 3,
+    "recoverThreshold": 2,
+    "statusChannelIds": [],
+    "staffChannelId": "",
+    "autoPin": true,
+    "autoReplyCooldownMin": 10,
+    "spikeEnabled": true,
+    "spikeMinUsers": 4,
+    "spikeWindowMin": 10,
+    "spikeIgnoreMin": 30,
+    "apiUrl": "https://server2.vladimirkhil.com/api/si/servers/",
+    "webUrl": "https://sigame.vladimirkhil.com/",
+    "contentUrl": "https://content2.vladimirkhil.com/"
+  },
+  "gather": {
+    "enabled": true,
+    "updateDebounceSec": 12,
+    "emptyCloseSec": 30,
+    "maxActiveHours": 2,
+    "reopenWindowMin": 30,
+    "ghostCheckSec": 45,
+    "ghostAlertThreshold": 3,
+    "ghostAlertWindowDays": 7,
+    "hostTipEnabled": true
+  },
   "automod": {
     "ruleId": "",
     "ruleName": "SIGame Ping Guard",

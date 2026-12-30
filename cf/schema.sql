@@ -759,19 +759,34 @@ CREATE TABLE IF NOT EXISTS api_keys (
 	user_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
 	note TEXT NOT NULL DEFAULT '',
 	tail TEXT NOT NULL DEFAULT '',
+	label TEXT NOT NULL DEFAULT '',
+	scopes TEXT NOT NULL DEFAULT 'catalog:read',
 	created_at INTEGER NOT NULL,
 	created_by INTEGER,
-	revoked_at INTEGER
+	revoked_at INTEGER,
+	last_used_at INTEGER
 );
 
--- Кому хозяин сайта открыл доступ к API. Ключ человек выпускает себе сам,
--- в настройках профиля, и только пока здесь есть его строка: закрытие доступа
--- стирает строку и гасит его ключи (см. cf/src/library/api-keys.js).
+-- Профиль разработчика API (тариф, карточка проекта, лимиты, блокировка).
+-- Строка заводится при первой регистрации проекта или выдаче доступа админом
+-- (см. cf/src/library/api-keys.js).
 CREATE TABLE IF NOT EXISTS api_access (
 	user_id INTEGER PRIMARY KEY REFERENCES users (id) ON DELETE CASCADE,
 	note TEXT NOT NULL DEFAULT '',
 	granted_at INTEGER NOT NULL,
-	granted_by INTEGER
+	granted_by INTEGER,
+	tier TEXT NOT NULL DEFAULT 'standard',
+	blocked INTEGER NOT NULL DEFAULT 0,
+	blocked_reason TEXT NOT NULL DEFAULT '',
+	project_name TEXT NOT NULL DEFAULT '',
+	project_kind TEXT NOT NULL DEFAULT '',
+	project_url TEXT NOT NULL DEFAULT '',
+	contact TEXT NOT NULL DEFAULT '',
+	custom_rpm INTEGER,
+	custom_rpd INTEGER,
+	partner_requested_at INTEGER,
+	partner_note TEXT NOT NULL DEFAULT '',
+	tos_accepted_at INTEGER
 );
 
 -- Действующий ключ человека ищется по нему самому
@@ -1142,6 +1157,7 @@ CREATE TABLE IF NOT EXISTS api_daily_stats (
 	hits INTEGER NOT NULL DEFAULT 0,
 	cached INTEGER NOT NULL DEFAULT 0,
 	errors INTEGER NOT NULL DEFAULT 0,
+	bytes INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (day, scope, endpoint, key_id)
 );
 

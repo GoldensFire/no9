@@ -12,6 +12,9 @@ import { openBotDb } from '../src/db.js';
 import { createPingHandler, sanitizeWebhookUsername } from '../src/pings.js';
 import { createInviteHandler } from '../src/invites.js';
 import { createVipGuard, extractDirectUserMentions, formatTimeoutRu } from '../src/vip-guard.js';
+import { createSigameMonitor, formatDurationRu, isOutageComplaintText } from '../src/sigame-monitor.js';
+import { createGatherTracker, extractSigameLobbyUrl, asksForHost, buildVoiceButtonLabel } from '../src/gather-tracker.js';
+import { syncGuildCommands, GUILD_COMMANDS } from '../src/commands.js';
 import { buildRoleRegexChunks } from '../src/automod.js';
 import { auditGuildRoles } from '../src/roles-audit.js';
 
@@ -737,6 +740,421 @@ test('VIP-антипинг (@vladimirkhil): обычный режим, эска�
 		const stats = h.db.getStats24h(currentNow);
 		assert.equal(stats.vipActions, 7);
 	} finally {
+		h.db.close();
+	}
+});
+
+test('Волна 1.2: мониторинг SIGame, авто-сбой/восстановление, /sigame, /outage, подписка 🔔 и всплеск жалоб', async () => {
+	assert.equal(formatDurationRu(45), '45 сек');
+	assert.equal(formatDurationRu(125), '2 мин');
+	assert.equal(formatDurationRu(6120), '1 ч 42 мин');
+	assert.equal(isOutageComplaintText('у всех ошибка плохой пакет вопросов?'), true);
+	assert.equal(isOutageComplaintText('го в солянку +2'), false);
+
+	const h = makeHarness();
+	let now = 1_700_000_000_000;
+	const CH_STATUS = '300000000000000010';
+	const CH_STAFF = '300000000000000011';
+	const MOD_ID = '700000000000000088';
+	const SUB_USER_1 = '700000000000000011';
+	const SUB_USER_2 = '700000000000000012';
+
+	h.config.sigameMonitor.statusChannelIds = [CH_STATUS];
+	h.config.sigameMonitor.staffChannelId = CH_STAFF;
+	h.config.sigameMonitor.spikeMinUsers = 2;
+
+	const statusSent = [];
+	const staffSent = [];
+	const msgStore = new Map();
+
+	function makeChannel(id, bucket) {
+		return {
+			id,
+			send: async payload => {
+				const msgId = `m-${bucket.length + 1}-${id.slice(-2)}`;
+				const rec = {
+					id: msgId,
+					payload,
+					pinned: false,
+					edits: [],
+					pin: async () => { rec.pinned = true; },
+					unpin: async () => { rec.pinned = false; },
+					edit: async next => { rec.payload = next; rec.edits.push(next); },
+				};
+				bucket.push(rec);
+				msgStore.set(msgId, rec);
+				return rec;
+			},
+			messages: {
+				fetch: async msgId => msgStore.get(msgId) ?? null,
+			},
+		};
+	}
+
+	const statusCh = makeChannel(CH_STATUS, statusSent);
+	const staffCh = makeChannel(CH_STAFF, staffSent);
+	h.guild.channels = { cache: new Map([[CH_STATUS, statusCh], [CH_STAFF, staffCh]]) };
+	let syncedCmds = null;
+	h.guild.commands = {
+		set: async defs => { syncedCmds = defs; return { size: defs.length }; },
+	};
+
+	let simulateDown = false;
+	const fakeFetch = async url => {
+		if (simulateDown && url.includes('content2')) {
+			return { status: 503, json: async () => ({}) };
+		}
+		if (url.includes('/api/si/servers/')) {
+			return { status: 200, json: async () => [{ uri: 'https://vladimirkhil.com/server' }] };
+		}
+		return { status: 200, json: async () => ({}) };
+	};
+
+	const monitor = createSigameMonitor({
+		db: h.db,
+		getConfig: () => h.config,
+		getGuild: () => h.guild,
+		fetchFn: fakeFetch,
+		nowFn: () => now,
+		subDebounceMs: 0,
+	});
+
+	try {
+		// 1. Синхронизация слэш-команд
+		const syncRes = await syncGuildCommands(h.guild);
+		assert.equal(syncRes.count, GUILD_COMMANDS.length);
+		assert.deepEqual(syncedCmds.map(c => c.name), ['sigame', 'outage']);
+
+		// 2. Команда /sigame -> эфемерный статус + кнопка Показать в чат
+		const sigameReplies = [];
+		const handledSigame = await monitor.handleInteraction({
+			isChatInputCommand: () => true,
+			commandName: 'sigame',
+			channel: statusCh,
+			reply: async p => sigameReplies.push(p),
+		});
+		assert.equal(handledSigame, true);
+		assert.match(sigameReplies[0].embeds[0].title, /работают штатно/);
+		assert.equal(sigameReplies[0].components[0].components[0].custom_id, 'sigame:share');
+
+		// 3. Авто-сбой после 3 неудачных проверок контент-сервера подряд
+		simulateDown = true;
+		await monitor.runCheckTick();
+		await monitor.runCheckTick();
+		assert.equal(monitor.isOutageActive(), false);
+		await monitor.runCheckTick();
+		assert.equal(monitor.isOutageActive(), true);
+		assert.equal(statusSent.length, 1);
+		assert.equal(statusSent[0].pinned, true);
+		assert.match(statusSent[0].payload.embeds[0].title, /Наблюдаются сбои/);
+
+		// 4. Подписка и отписка по кнопке 🔔 + обновление счётчика на плашке
+		const subReplies = [];
+		await monitor.handleInteraction({
+			customId: 'sigame:sub',
+			channelId: CH_STATUS,
+			user: { id: SUB_USER_1 },
+			reply: async p => subReplies.push(p),
+		});
+		assert.match(subReplies[0].content, /подписаны/);
+		assert.equal(h.db.countOutageSubscribers(), 1);
+		// Даём микротаске refreshPinnedCards отработать
+		await new Promise(r => setImmediate(r));
+		assert.match(statusSent[0].payload.embeds[0].description, /Ждут восстановления:\*\* 1 чел\./);
+
+		// Повторный клик отписывает, третий подписывает обратно
+		await monitor.handleInteraction({ customId: 'sigame:sub', channelId: CH_STATUS, user: { id: SUB_USER_1 }, reply: async () => {} });
+		assert.equal(h.db.countOutageSubscribers(), 0);
+		await monitor.handleInteraction({ customId: 'sigame:sub', channelId: CH_STATUS, user: { id: SUB_USER_1 }, reply: async () => {} });
+		await monitor.handleInteraction({ customId: 'sigame:sub', channelId: CH_STATUS, user: { id: SUB_USER_2 }, reply: async () => {} });
+		assert.equal(h.db.countOutageSubscribers(), 2);
+
+		// 5. Мягкий автоответчик во время сбоя (с КД)
+		const c1 = h.makeMessage({ userId: SUB_USER_1, channelId: CH_STATUS, content: 'у всех плохой пакет вопросов?' });
+		const rc1 = await monitor.handleMessage(c1.msg);
+		assert.equal(rc1.action, 'outage_autoreply');
+		assert.equal(c1.actions.replies.length, 1);
+		const c2 = h.makeMessage({ userId: SUB_USER_2, channelId: CH_STATUS, content: 'сервера легли?' });
+		const rc2 = await monitor.handleMessage(c2.msg);
+		assert.equal(rc2.handled, false);
+		assert.equal(rc2.reason, 'autoreply_cooldown');
+
+		// 6. Авто-восстановление после 2 успешных проверок -> открепление + уведомление 2 подписчиков
+		now += 15 * 60_000;
+		simulateDown = false;
+		await monitor.runCheckTick();
+		assert.equal(monitor.isOutageActive(), true);
+		await monitor.runCheckTick();
+		assert.equal(monitor.isOutageActive(), false);
+		assert.equal(statusSent[0].pinned, false);
+		assert.match(statusSent[0].payload.embeds[0].title, /Сбой завершён/);
+		assert.equal(statusSent[0].payload.components[0].components[0].disabled, true);
+		assert.equal(statusSent.length, 2);
+		assert.match(statusSent[1].payload.content, new RegExp(`<@${SUB_USER_1}>`));
+		assert.match(statusSent[1].payload.content, new RegExp(`<@${SUB_USER_2}>`));
+		assert.equal(h.db.countOutageSubscribers(), 0);
+
+		// 7. Детектор всплеска жалоб в чате (2 разных юзера -> алерт в #чат-стаффа)
+		const sp1 = h.makeMessage({ userId: SUB_USER_1, channelId: CH_STATUS, content: 'ошибка предзагрузки контента у кого-нибудь есть?' });
+		assert.equal((await monitor.handleMessage(sp1.msg)).handled, false);
+		const sp2 = h.makeMessage({ userId: SUB_USER_2, channelId: CH_STATUS, content: 'да, плохой пакет вопросов вылезает' });
+		const rsp2 = await monitor.handleMessage(sp2.msg);
+		assert.equal(rsp2.action, 'spike_alert');
+		assert.equal(staffSent.length, 1);
+		assert.equal(staffSent[0].payload.components[0].components[0].custom_id, 'sigame:staff_outage_on');
+
+		// 8. Ручное включение через /outage on не сбрасывается авто-проверкой OK, а снимается через /outage off
+		const modReplies = [];
+		await monitor.handleInteraction({
+			isChatInputCommand: () => true,
+			commandName: 'outage',
+			guild: h.guild,
+			user: { id: MOD_ID },
+			member: { roles: { cache: new Set([ROLE_MOD]) } },
+			options: {
+				getSubcommand: () => 'on',
+				getString: () => 'Переполнен диск content2',
+			},
+			reply: async p => modReplies.push(p),
+		});
+		assert.equal(monitor.isOutageActive(), true);
+		await monitor.runCheckTick();
+		await monitor.runCheckTick();
+		assert.equal(monitor.isOutageActive(), true);
+
+		await monitor.handleInteraction({
+			isChatInputCommand: () => true,
+			commandName: 'outage',
+			guild: h.guild,
+			user: { id: MOD_ID },
+			member: { roles: { cache: new Set([ROLE_MOD]) } },
+			options: {
+				getSubcommand: () => 'off',
+				getString: () => 'Диск очистили',
+			},
+			reply: async p => modReplies.push(p),
+		});
+		assert.equal(monitor.isOutageActive(), false);
+	} finally {
+		monitor.stop();
+		h.db.close();
+	}
+});
+
+test('Волна 1.3: обогащение сборов (кнопка войса N/M, Модал правки, Набрано/Открыть, анти-абуз выхода, подсказка @Ведущий)', async () => {
+	assert.equal(
+		extractSigameLobbyUrl('Залетайте https://sigame.vladimirkhil.com/?gameId=12345&host=1!'),
+		'https://sigame.vladimirkhil.com/?gameId=12345&host=1',
+	);
+	assert.equal(asksForHost('ищем ведущего на солянку'), true);
+	assert.equal(asksForHost('го в солянку +2'), false);
+	assert.equal(buildVoiceButtonLabel('Солянка 2', 2, 6, false), '🔊 Зайти · Солянка 2 (2/6)');
+	assert.equal(buildVoiceButtonLabel('Солянка 2', 6, 6, true), '🟢 Солянка 2 (6/6)');
+
+	const h = makeHarness();
+	let now = 1_700_000_000_000;
+	const AUTHOR_ID = '700000000000000001';
+	const OTHER_ID = '700000000000000002';
+	const CH_MOD = '300000000000000099';
+
+	h.config.pings.deliveryMode = 'webhook';
+	h.config.vipGuard.moderationChannelId = CH_MOD;
+	h.config.gather.updateDebounceSec = 0;
+	h.config.gather.emptyCloseSec = 0;
+	h.config.gather.ghostCheckSec = 0; // вызываем runGhostCheck вручную в тесте
+
+	const voiceMembers = new Map([
+		[AUTHOR_ID, { id: AUTHOR_ID, user: { bot: false } }],
+		[OTHER_ID, { id: OTHER_ID, user: { bot: false } }],
+	]);
+	const voiceChannel = {
+		id: VOICE_1,
+		name: 'Солянка 2',
+		userLimit: 6,
+		members: voiceMembers,
+	};
+
+	const webhookEdits = [];
+	const hookSends = [];
+	const fakeHook = {
+		id: 'wh-999',
+		name: 'SIGame Ping Relay',
+		send: async payload => {
+			hookSends.push(payload);
+			return { id: `wh-msg-${hookSends.length}` };
+		},
+		editMessage: async (msgId, payload) => {
+			webhookEdits.push({ msgId, payload });
+		},
+	};
+
+	const modSent = [];
+	const searchSent = [];
+	const searchCh = {
+		id: CH_SEARCH,
+		fetchWebhooks: async () => [fakeHook],
+		send: async payload => {
+			const rec = { payload, delete: async () => {} };
+			searchSent.push(rec);
+			return rec;
+		},
+	};
+	const modCh = {
+		id: CH_MOD,
+		send: async payload => { modSent.push(payload); return { id: 'mod-1' }; },
+	};
+	h.guild.channels = {
+		cache: new Map([[VOICE_1, voiceChannel], [CH_SEARCH, searchCh], [CH_MOD, modCh]]),
+	};
+
+	const gatherTracker = createGatherTracker({
+		db: h.db,
+		getConfig: () => h.config,
+		getGuild: () => h.guild,
+		inviteHandler: h.inviteHandler,
+		nowFn: () => now,
+		scheduleDelete: (msg, delayMs) => h.scheduledDeletes.push({ msg, delayMs }),
+	});
+	const pingHandler = createPingHandler({
+		db: h.db,
+		getConfig: () => h.config,
+		gatherTracker,
+		nowFn: () => now,
+		scheduleDelete: (msg, delayMs) => h.scheduledDeletes.push({ msg, delayMs }),
+	});
+
+	try {
+		// 1. Отправка сбора с игровой ролью + «нужен ведущий» -> кнопки войса + подсказка @Ведущий
+		const built = h.makeMessage({
+			userId: AUTHOR_ID,
+			channelId: CH_SEARCH,
+			voiceId: VOICE_1,
+			content: `Го в пак <@&${R_SOLYANKA_PROXY}>, нужен ведущий!`,
+		});
+		built.msg.channel = searchCh;
+		built.msg.member.voice = { channelId: VOICE_1, channel: voiceChannel };
+
+		const res = await pingHandler.handleMessage(built.msg);
+		assert.equal(res.result, 'ok');
+		assert.equal(hookSends.length, 1);
+		assert.match(hookSends[0].content, /-# 🔊 Солянка 2 · 2\/6 в войсе/);
+		assert.equal(hookSends[0].components[0].components[0].label, '🔊 Зайти · Солянка 2 (2/6)');
+		assert.equal(hookSends[0].components[0].components[1].label, '✏️ Дополнить');
+		assert.equal(hookSends[0].components[0].components[2].label, '✅ Набрано');
+		// Подсказка про @Ведущий отправлена
+		assert.equal(searchSent.length, 1);
+		assert.match(searchSent[0].payload.content, /@Ведущий/);
+
+		const gatherId = hookSends[0].components[0].components[1].custom_id.split(':')[2];
+
+		// 2. Живое обновление при заполнении комнаты 6/6
+		for (let i = 3; i <= 6; i++) {
+			voiceMembers.set(`70000000000000000${i}`, { id: `70000000000000000${i}`, user: { bot: false } });
+		}
+		await gatherTracker.syncVoiceGatherNow(gatherId);
+		assert.match(webhookEdits.at(-1).payload.content, /-# 🟢 Комната заполнена \(6\/6\)/);
+		assert.equal(webhookEdits.at(-1).payload.components[0].components[0].label, '🟢 Солянка 2 (6/6)');
+
+		// 3. Кнопка ✏️ Дополнить: чужому юзеру отказ, автору — Modal
+		const otherReplies = [];
+		await gatherTracker.handleInteraction({
+			customId: `gather:edit:${gatherId}`,
+			guild: h.guild,
+			user: { id: OTHER_ID },
+			member: { roles: { cache: new Set() } },
+			reply: async p => otherReplies.push(p),
+		});
+		assert.match(otherReplies[0].content, /только его автор/);
+
+		const modals = [];
+		await gatherTracker.handleInteraction({
+			customId: `gather:edit:${gatherId}`,
+			guild: h.guild,
+			user: { id: AUTHOR_ID },
+			member: { roles: { cache: new Set() } },
+			showModal: async m => modals.push(m),
+		});
+		assert.equal(modals.length, 1);
+		assert.equal(modals[0].custom_id, `gather:edit_modal:${gatherId}`);
+
+		// 4. Отправка Modal: попытка вставить @everyone отклоняется; валидное дополнение сохраняется + кнопка Лобби SIGame
+		const badModalReplies = [];
+		await gatherTracker.handleInteraction({
+			customId: `gather:edit_modal:${gatherId}`,
+			guild: h.guild,
+			client: built.msg.client,
+			user: { id: AUTHOR_ID },
+			member: { roles: { cache: new Set() } },
+			fields: {
+				getTextInputValue: k => (k === 'base_text' ? 'Го @everyone' : ''),
+			},
+			reply: async p => badModalReplies.push(p),
+		});
+		assert.match(badModalReplies[0].content, /Нельзя добавлять новые упоминания/);
+
+		const okModalReplies = [];
+		await gatherTracker.handleInteraction({
+			customId: `gather:edit_modal:${gatherId}`,
+			guild: h.guild,
+			client: built.msg.client,
+			user: { id: AUTHOR_ID },
+			member: { roles: { cache: new Set() } },
+			fields: {
+				getTextInputValue: k => ({
+					base_text: `Го в пак <@&${R_SOLYANKA_REAL}>, нужен ведущий!`,
+					room_info: 'https://sigame.vladimirkhil.com/?gameId=777',
+					pack_password: '1234 · Солянка #42',
+				}[k] || ''),
+			},
+			reply: async p => okModalReplies.push(p),
+		});
+		assert.match(okModalReplies[0].content, /Сбор обновлён/);
+		const editAfterModal = webhookEdits.at(-1).payload;
+		assert.match(editAfterModal.content, /Пароль \/ пак: \*\*1234 · Солянка #42\*\*/);
+		assert.equal(editAfterModal.components[0].components[1].label, '🎮 Лобби SIGame');
+		assert.deepEqual(editAfterModal.allowedMentions, { parse: [] });
+
+		// 5. Кнопка ✅ Набрано и 🔄 Открыть набор снова (в пределах 30 мин и после 31 мин)
+		await gatherTracker.handleInteraction({
+			customId: `gather:close:${gatherId}`,
+			guild: h.guild,
+			user: { id: AUTHOR_ID },
+			member: { roles: { cache: new Set() } },
+			reply: async () => {},
+		});
+		assert.match(webhookEdits.at(-1).payload.content, /-# 🟢 Набрано · игра началась/);
+		assert.ok(webhookEdits.at(-1).payload.components[0].components.some(b => b.label === '🔄 Открыть набор снова'));
+
+		// Открываем снова через 5 мин -> успех
+		now += 5 * 60_000;
+		const reopenReplies = [];
+		await gatherTracker.handleInteraction({
+			customId: `gather:reopen:${gatherId}`,
+			guild: h.guild,
+			user: { id: AUTHOR_ID },
+			member: { roles: { cache: new Set() } },
+			reply: async p => reopenReplies.push(p),
+		});
+		assert.match(reopenReplies[0].content, /снова открыт/);
+
+		// 6. Анти-абуз «пинганул и ливнул»: если тиммейты остались -> не абуз; если пусто -> ghost_left + на 3-й раз алерт в #модерация
+		voiceMembers.delete(AUTHOR_ID);
+		const gCheckOk = await gatherTracker.runGhostCheck(gatherId);
+		assert.equal(gCheckOk.ghostLeft, false);
+
+		// Все вышли (комната пуста)
+		voiceMembers.clear();
+		h.db.logGatherEvent({ ts: now - 1000, userId: AUTHOR_ID, channelId: CH_SEARCH, eventType: 'ghost_voice_leave' });
+		h.db.logGatherEvent({ ts: now - 2000, userId: AUTHOR_ID, channelId: CH_SEARCH, eventType: 'ghost_voice_leave' });
+		const gCheckAbuse = await gatherTracker.runGhostCheck(gatherId);
+		assert.equal(gCheckAbuse.ghostLeft, true);
+		assert.equal(gCheckAbuse.recentCount, 3);
+		assert.match(webhookEdits.at(-1).payload.content, /Автор покинул войс/);
+		assert.deepEqual(webhookEdits.at(-1).payload.components, []);
+		assert.equal(modSent.length, 1);
+		assert.match(modSent[0].embeds[0].title, /Частый выход из войса/);
+	} finally {
+		gatherTracker.stop();
 		h.db.close();
 	}
 });

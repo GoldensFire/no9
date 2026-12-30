@@ -224,11 +224,30 @@ export function createInviteHandler({ db, getConfig, nowFn = () => Date.now(), s
 		return { handled: true, allowed: false, action, violation };
 	}
 
+	async function findForeignInviteInText(rawText, guild, client) {
+		const config = getConfig();
+		if (!config.invites?.enabled) return null;
+		const { official, thirdParty } = extractInvites(rawText, config.invites.blockedDomains);
+		if (thirdParty.length > 0) {
+			return { code: thirdParty[0], targetGuildId: null };
+		}
+		if (official.length === 0) return null;
+		const now = nowFn();
+		for (const code of official) {
+			const check = await checkOfficialCode(client, guild, code, now);
+			if (!check.allowed) {
+				return { code, targetGuildId: check.targetGuildId };
+			}
+		}
+		return null;
+	}
+
 	return {
 		syncGuildInvites,
 		onInviteCreate,
 		onInviteDelete,
 		handleMessage,
+		findForeignInviteInText,
 		getCacheStats: () => ({ ownInvites: ownInvites.size, resolvedCache: resolvedCache.size }),
 	};
 }

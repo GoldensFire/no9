@@ -66,6 +66,61 @@ CREATE TABLE IF NOT EXISTS vip_ping_logs (
 
 CREATE INDEX IF NOT EXISTS idx_vip_ping_logs_ts ON vip_ping_logs (ts DESC);
 CREATE INDEX IF NOT EXISTS idx_vip_ping_logs_user_ts ON vip_ping_logs (user_id, target_user_id, ts DESC);
+
+CREATE TABLE IF NOT EXISTS sigame_outage_state (
+	id INTEGER PRIMARY KEY CHECK (id = 1),
+	active INTEGER NOT NULL DEFAULT 0,
+	started_at INTEGER NOT NULL DEFAULT 0,
+	reason TEXT NOT NULL DEFAULT '',
+	source TEXT NOT NULL DEFAULT 'manual',
+	started_by TEXT NOT NULL DEFAULT '',
+	pinned_messages TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE TABLE IF NOT EXISTS outage_subs (
+	channel_id TEXT NOT NULL,
+	user_id TEXT NOT NULL,
+	created_at INTEGER NOT NULL,
+	PRIMARY KEY (channel_id, user_id)
+);
+
+CREATE TABLE IF NOT EXISTS active_gathers (
+	id TEXT PRIMARY KEY,
+	guild_id TEXT NOT NULL,
+	channel_id TEXT NOT NULL,
+	message_id TEXT NOT NULL,
+	webhook_id TEXT NOT NULL DEFAULT '',
+	author_id TEXT NOT NULL,
+	author_tag TEXT NOT NULL DEFAULT '',
+	voice_id TEXT,
+	voice_name TEXT NOT NULL DEFAULT '',
+	base_text TEXT NOT NULL DEFAULT '',
+	room_info TEXT NOT NULL DEFAULT '',
+	pack_password TEXT NOT NULL DEFAULT '',
+	lobby_url TEXT NOT NULL DEFAULT '',
+	role_ids TEXT NOT NULL DEFAULT '[]',
+	status TEXT NOT NULL DEFAULT 'open',
+	closed_at INTEGER,
+	created_at INTEGER NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_active_gathers_voice ON active_gathers (voice_id, status, created_at);
+
+CREATE TABLE IF NOT EXISTS gather_events (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	ts INTEGER NOT NULL,
+	user_id TEXT NOT NULL,
+	user_tag TEXT NOT NULL DEFAULT '',
+	channel_id TEXT NOT NULL,
+	voice_id TEXT,
+	gather_id TEXT,
+	event_type TEXT NOT NULL,
+	detail TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_gather_events_ts ON gather_events (ts DESC);
+CREATE INDEX IF NOT EXISTS idx_gather_events_user ON gather_events (user_id, event_type, ts DESC);
 `;
 
 export function openBotDb(dbPath) {
@@ -125,6 +180,8 @@ export function openBotDb(dbPath) {
 		prunePingLogs: db.prepare('DELETE FROM ping_logs WHERE ts < ?'),
 		pruneInviteLogs: db.prepare('DELETE FROM invite_logs WHERE ts < ?'),
 		pruneVipLogs: db.prepare('DELETE FROM vip_ping_logs WHERE ts < ?'),
+		pruneGatherEvents: db.prepare('DELETE FROM gather_events WHERE ts < ?'),
+		pruneActiveGathers: db.prepare('DELETE FROM active_gathers WHERE created_at < ?'),
 	};
 
 	function getActiveCooldown(scope, scopeId, roleId, now = Date.now()) {
@@ -386,6 +443,188 @@ export function openBotDb(dbPath) {
 		return { rows, total: Number(total) };
 	}
 
+	// --- Состояние «Режима сбоя SIGame» и подписчики 🔔 ---
+
+	function getOutageState() {
+		const row = db.prepare('SELECT * FROM sigame_outage_state WHERE id = 1').get();
+		if (!row) {
+			return { active: false, startedAt: 0, reason: '', source: 'manual', startedBy: '', pinnedMessages: [] };
+		}
+		let pinnedMessages = [];
+		try { pinnedMessages = JSON.parse(row.pinned_messages || '[]'); } catch { pinnedMessages = []; }
+		return {
+			active: Boolean(row.active),
+			startedAt: Number(row.started_at || 0),
+			reason: String(row.reason || ''),
+			source: String(row.source || 'manual'),
+			startedBy: String(row.started_by || ''),
+			pinnedMessages: Array.isArray(pinnedMessages) ? pinnedMessages : [],
+		};
+	}
+
+	function saveOutageState({ active = false, startedAt = 0, reason = '', source = 'manual', startedBy = '', pinnedMessages = [] }) {
+		db.prepare(`
+			INSERT INTO sigame_outage_state (id, active, started_at, reason, source, started_by, pinned_messages)
+			VALUES (1, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				active = excluded.active,
+				started_at = excluded.started_at,
+				reason = excluded.reason,
+				source = excluded.source,
+				started_by = excluded.started_by,
+				pinned_messages = excluded.pinned_messages
+		`).run(
+			active ? 1 : 0,
+			Math.trunc(Number(startedAt) || 0),
+			String(reason ?? ''),
+			String(source ?? 'manual'),
+			String(startedBy ?? ''),
+			JSON.stringify(Array.isArray(pinnedMessages) ? pinnedMessages : []),
+		);
+		return getOutageState();
+	}
+
+	function toggleOutageSubscriber(channelId, userId, now = Date.now()) {
+		const ch = String(channelId ?? '');
+		const uid = String(userId ?? '');
+		const exists = db.prepare('SELECT 1 FROM outage_subs WHERE channel_id = ? AND user_id = ?').get(ch, uid);
+		if (exists) {
+			db.prepare('DELETE FROM outage_subs WHERE channel_id = ? AND user_id = ?').run(ch, uid);
+			return false;
+		}
+		db.prepare('INSERT INTO outage_subs (channel_id, user_id, created_at) VALUES (?, ?, ?)').run(ch, uid, now);
+		return true;
+	}
+
+	function listOutageSubscribers() {
+		return db.prepare('SELECT channel_id, user_id, created_at FROM outage_subs ORDER BY created_at ASC').all();
+	}
+
+	function countOutageSubscribers() {
+		return Number(db.prepare('SELECT COUNT(DISTINCT user_id) AS n FROM outage_subs').get()?.n ?? 0);
+	}
+
+	function clearOutageSubscribers() {
+		db.prepare('DELETE FROM outage_subs').run();
+	}
+
+	// --- Активные сборы (#поиск-игроков) и события анти-абуза ---
+
+	function insertActiveGather(g) {
+		db.prepare(`
+			INSERT INTO active_gathers (
+				id, guild_id, channel_id, message_id, webhook_id,
+				author_id, author_tag, voice_id, voice_name,
+				base_text, room_info, pack_password, lobby_url,
+				role_ids, status, closed_at, created_at, updated_at
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`).run(
+			String(g.id),
+			String(g.guildId ?? ''),
+			String(g.channelId ?? ''),
+			String(g.messageId ?? ''),
+			String(g.webhookId ?? ''),
+			String(g.authorId ?? ''),
+			String(g.authorTag ?? ''),
+			g.voiceId ? String(g.voiceId) : null,
+			String(g.voiceName ?? ''),
+			String(g.baseText ?? ''),
+			String(g.roomInfo ?? ''),
+			String(g.packPassword ?? ''),
+			String(g.lobbyUrl ?? ''),
+			JSON.stringify(g.roleIds ?? []),
+			String(g.status ?? 'open'),
+			g.closedAt ? Math.trunc(Number(g.closedAt)) : null,
+			Math.trunc(Number(g.createdAt ?? Date.now())),
+			Math.trunc(Number(g.updatedAt ?? Date.now())),
+		);
+		return getActiveGather(g.id);
+	}
+
+	function getActiveGather(id) {
+		return db.prepare('SELECT * FROM active_gathers WHERE id = ?').get(String(id ?? '')) ?? null;
+	}
+
+	function updateActiveGather(id, patch = {}) {
+		const cur = getActiveGather(id);
+		if (!cur) return null;
+		const next = {
+			voice_name: patch.voiceName !== undefined ? String(patch.voiceName) : cur.voice_name,
+			base_text: patch.baseText !== undefined ? String(patch.baseText) : cur.base_text,
+			room_info: patch.roomInfo !== undefined ? String(patch.roomInfo) : cur.room_info,
+			pack_password: patch.packPassword !== undefined ? String(patch.packPassword) : cur.pack_password,
+			lobby_url: patch.lobbyUrl !== undefined ? String(patch.lobbyUrl) : cur.lobby_url,
+			status: patch.status !== undefined ? String(patch.status) : cur.status,
+			closed_at: patch.closedAt !== undefined ? (patch.closedAt === null ? null : Math.trunc(Number(patch.closedAt))) : cur.closed_at,
+			updated_at: Math.trunc(Number(patch.updatedAt ?? Date.now())),
+		};
+		db.prepare(`
+			UPDATE active_gathers
+			SET voice_name = ?, base_text = ?, room_info = ?, pack_password = ?,
+			    lobby_url = ?, status = ?, closed_at = ?, updated_at = ?
+			WHERE id = ?
+		`).run(
+			next.voice_name,
+			next.base_text,
+			next.room_info,
+			next.pack_password,
+			next.lobby_url,
+			next.status,
+			next.closed_at,
+			next.updated_at,
+			String(id),
+		);
+		return getActiveGather(id);
+	}
+
+	function listOpenGathersByVoice(voiceId, sinceTs = 0) {
+		return db.prepare(`
+			SELECT * FROM active_gathers
+			WHERE voice_id = ? AND status IN ('open', 'full') AND created_at >= ?
+			ORDER BY created_at DESC
+		`).all(String(voiceId ?? ''), Math.trunc(Number(sinceTs) || 0));
+	}
+
+	function countActiveGathers(sinceTs = 0) {
+		return Number(db.prepare(`
+			SELECT COUNT(*) AS n FROM active_gathers
+			WHERE status IN ('open', 'full') AND created_at >= ?
+		`).get(Math.trunc(Number(sinceTs) || 0))?.n ?? 0);
+	}
+
+	function logGatherEvent({ ts = Date.now(), userId, userTag = '', channelId = '', voiceId = null, gatherId = null, eventType, detail = '' }) {
+		db.prepare(`
+			INSERT INTO gather_events (ts, user_id, user_tag, channel_id, voice_id, gather_id, event_type, detail)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+		`).run(
+			Math.trunc(Number(ts)),
+			String(userId ?? ''),
+			String(userTag ?? ''),
+			String(channelId ?? ''),
+			voiceId ? String(voiceId) : null,
+			gatherId ? String(gatherId) : null,
+			String(eventType ?? ''),
+			String(detail ?? ''),
+		);
+	}
+
+	function countGatherEvents(userId, eventType, sinceTs = 0) {
+		return Number(db.prepare(`
+			SELECT COUNT(*) AS n FROM gather_events
+			WHERE user_id = ? AND event_type = ? AND ts >= ?
+		`).get(String(userId ?? ''), String(eventType ?? ''), Math.trunc(Number(sinceTs) || 0))?.n ?? 0);
+	}
+
+	function listGatherEvents({ limit = 50, offset = 0 } = {}) {
+		const lim = Math.max(1, Math.min(200, Math.trunc(Number(limit) || 50)));
+		const off = Math.max(0, Math.trunc(Number(offset) || 0));
+		const rows = db.prepare(`
+			SELECT * FROM gather_events ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?
+		`).all(lim, off);
+		const total = db.prepare('SELECT COUNT(*) AS n FROM gather_events').get()?.n ?? 0;
+		return { rows, total: Number(total) };
+	}
+
 	function listPingLogs({ result = '', limit = 50, offset = 0 } = {}) {
 		const lim = Math.max(1, Math.min(200, Math.trunc(Number(limit) || 50)));
 		const off = Math.max(0, Math.trunc(Number(offset) || 0));
@@ -424,6 +663,9 @@ export function openBotDb(dbPath) {
 		const vipActions = db.prepare(`
 			SELECT COUNT(*) AS n FROM vip_ping_logs WHERE ts >= ? AND action != 'dry_run'
 		`).get(since)?.n ?? 0;
+		const ghostLeaves = db.prepare(`
+			SELECT COUNT(*) AS n FROM gather_events WHERE ts >= ? AND event_type = 'ghost_voice_leave'
+		`).get(since)?.n ?? 0;
 		const pingsByResult = {};
 		for (const r of pingRows) {
 			pingsByResult[r.result] = Number(r.n);
@@ -432,16 +674,21 @@ export function openBotDb(dbPath) {
 			pingsByResult,
 			invitesDeleted: Number(invitesDeleted),
 			vipActions: Number(vipActions),
+			ghostLeaves: Number(ghostLeaves),
+			activeGathers: countActiveGathers(now - 2 * 3_600_000),
 			activeCooldowns: Number(db.prepare('SELECT COUNT(*) AS n FROM cooldowns WHERE expires_at > ?').get(now)?.n ?? 0),
 		};
 	}
 
 	function cleanup(now = Date.now()) {
 		const keepLogsSince = now - 30 * 86_400_000;
+		const keepGathersSince = now - 7 * 86_400_000;
 		stmts.pruneCooldowns.run(now);
 		stmts.prunePingLogs.run(keepLogsSince);
 		stmts.pruneInviteLogs.run(keepLogsSince);
 		stmts.pruneVipLogs.run(keepLogsSince);
+		stmts.pruneGatherEvents.run(keepLogsSince);
+		stmts.pruneActiveGathers.run(keepGathersSince);
 	}
 
 	function close() {
@@ -460,6 +707,20 @@ export function openBotDb(dbPath) {
 		listPingLogs,
 		listInviteLogs,
 		listVipPingLogs,
+		getOutageState,
+		saveOutageState,
+		toggleOutageSubscriber,
+		listOutageSubscribers,
+		countOutageSubscribers,
+		clearOutageSubscribers,
+		insertActiveGather,
+		getActiveGather,
+		updateActiveGather,
+		listOpenGathersByVoice,
+		countActiveGathers,
+		logGatherEvent,
+		countGatherEvents,
+		listGatherEvents,
 		getStats24h,
 		cleanup,
 		close,

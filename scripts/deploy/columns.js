@@ -118,6 +118,23 @@ export const COLUMNS = [
 	['contest_pack_scores', 'note', "TEXT NOT NULL DEFAULT ''"],
 	['contest_pack_scores', 'pros', "TEXT NOT NULL DEFAULT ''"],
 	['contest_pack_scores', 'cons', "TEXT NOT NULL DEFAULT ''"],
+	// Самообслуживание API-ключей: тарифы, карточка проекта, блокировка, метки и трафик (cf/src/library/api-keys.js)
+	['api_access', 'tier', "TEXT NOT NULL DEFAULT 'standard'"],
+	['api_access', 'blocked', 'INTEGER NOT NULL DEFAULT 0'],
+	['api_access', 'blocked_reason', "TEXT NOT NULL DEFAULT ''"],
+	['api_access', 'project_name', "TEXT NOT NULL DEFAULT ''"],
+	['api_access', 'project_kind', "TEXT NOT NULL DEFAULT ''"],
+	['api_access', 'project_url', "TEXT NOT NULL DEFAULT ''"],
+	['api_access', 'contact', "TEXT NOT NULL DEFAULT ''"],
+	['api_access', 'custom_rpm', 'INTEGER'],
+	['api_access', 'custom_rpd', 'INTEGER'],
+	['api_access', 'partner_requested_at', 'INTEGER'],
+	['api_access', 'partner_note', "TEXT NOT NULL DEFAULT ''"],
+	['api_access', 'tos_accepted_at', 'INTEGER'],
+	['api_keys', 'label', "TEXT NOT NULL DEFAULT ''"],
+	['api_keys', 'scopes', "TEXT NOT NULL DEFAULT 'catalog:read'"],
+	['api_keys', 'last_used_at', 'INTEGER'],
+	['api_daily_stats', 'bytes', 'INTEGER NOT NULL DEFAULT 0'],
 ];
 
 /**

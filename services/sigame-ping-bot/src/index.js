@@ -9,6 +9,9 @@ import { createDiscordProxyAgents, installWsSocksProxy } from './proxy.js';
 import { createPingHandler } from './pings.js';
 import { createInviteHandler } from './invites.js';
 import { createVipGuard } from './vip-guard.js';
+import { createSigameMonitor } from './sigame-monitor.js';
+import { createGatherTracker } from './gather-tracker.js';
+import { syncGuildCommands } from './commands.js';
 import { startControlApi } from './control-api.js';
 
 const DATA_DIR = process.env.BOT_DATA_DIR || '/var/lib/sigame-ping-bot';
@@ -28,9 +31,7 @@ const { restAgent, wsAgent } = createDiscordProxyAgents(PROXY_URL);
 installWsSocksProxy(wsAgent);
 
 const db = openBotDb(DB_PATH);
-const pingHandler = createPingHandler({ db, getConfig: () => configStore.get(), restAgent });
 const inviteHandler = createInviteHandler({ db, getConfig: () => configStore.get() });
-const vipGuard = createVipGuard({ db, getConfig: () => configStore.get() });
 
 const client = new Client({
 	intents: [
@@ -53,26 +54,76 @@ function getTargetGuild() {
 	return client.guilds.cache.first() ?? null;
 }
 
+const sigameMonitor = createSigameMonitor({
+	db,
+	getConfig: () => configStore.get(),
+	getGuild: getTargetGuild,
+});
+
+const gatherTracker = createGatherTracker({
+	db,
+	getConfig: () => configStore.get(),
+	getGuild: getTargetGuild,
+	inviteHandler,
+});
+
+const pingHandler = createPingHandler({
+	db,
+	getConfig: () => configStore.get(),
+	restAgent,
+	gatherTracker,
+});
+
+const vipGuard = createVipGuard({
+	db,
+	getConfig: () => configStore.get(),
+	isOutageActive: () => sigameMonitor.isOutageActive(),
+});
+
 client.once(Events.ClientReady, async readyClient => {
 	console.log(`Discord Gateway READY: ${readyClient.user.tag} (гильдий: ${readyClient.guilds.cache.size})`);
 	const guild = getTargetGuild();
 	if (guild) {
 		const count = await inviteHandler.syncGuildInvites(guild);
 		console.log(`Целевой сервер: ${guild.name} (${guild.id}), участников: ${guild.memberCount}, инвайтов в кэше: ${count}`);
+		syncGuildCommands(guild)
+			.then(r => console.log(`Слэш-команды синхронизированы (${r.count}): /${r.commands.join(', /')}`))
+			.catch(err => console.warn('Не удалось зарегистрировать слэш-команды:', err?.message || err));
 	} else {
 		console.log('Целевой сервер пока не найден (добавьте бота на сервер и укажите guildId в /admin).');
 	}
+	sigameMonitor.start();
 });
 
 client.on(Events.GuildCreate, async guild => {
 	const cfg = configStore.get();
 	if (!cfg.guildId || cfg.guildId === guild.id) {
+		console.log(`Подключён к серверу: ${guild.name} (${guild.id}), участников: ${guild.memberCount}`);
 		await inviteHandler.syncGuildInvites(guild);
+		syncGuildCommands(guild)
+			.then(r => console.log(`Слэш-команды синхронизированы (${r.count}): /${r.commands.join(', /')}`))
+			.catch(err => console.warn('Не удалось зарегистрировать слэш-команды:', err?.message || err));
 	}
 });
 
 client.on(Events.InviteCreate, invite => inviteHandler.onInviteCreate(invite));
 client.on(Events.InviteDelete, invite => inviteHandler.onInviteDelete(invite));
+
+client.on(Events.VoiceStateUpdate, (oldState, newState) => {
+	try {
+		gatherTracker.handleVoiceStateUpdate(oldState, newState);
+	} catch (err) {
+		console.error('Ошибка обработки VoiceStateUpdate:', err);
+	}
+});
+
+client.on(Events.ChannelDelete, async channel => {
+	try {
+		await gatherTracker.handleChannelDelete(channel);
+	} catch (err) {
+		console.error('Ошибка обработки ChannelDelete:', err);
+	}
+});
 
 client.on(Events.MessageCreate, async message => {
 	try {
@@ -84,6 +135,7 @@ client.on(Events.MessageCreate, async message => {
 		if (vip.handled && vip.deleted) {
 			return;
 		}
+		await sigameMonitor.handleMessage(message);
 		await pingHandler.handleMessage(message);
 	} catch (err) {
 		console.error('Ошибка обработки MessageCreate:', err);
@@ -106,6 +158,8 @@ client.on(Events.MessageUpdate, async (oldMsg, newMsg) => {
 
 client.on(Events.InteractionCreate, async interaction => {
 	try {
+		if (await sigameMonitor.handleInteraction(interaction)) return;
+		if (await gatherTracker.handleInteraction(interaction)) return;
 		await vipGuard.handleInteraction(interaction);
 	} catch (err) {
 		console.error('Ошибка обработки InteractionCreate:', err);
@@ -132,6 +186,8 @@ async function shutdown(signal, code = 0) {
 	shuttingDown = true;
 	console.log(`Остановка бота (${signal})...`);
 	clearInterval(cleanupTimer);
+	try { sigameMonitor.stop(); } catch { /* ignore */ }
+	try { gatherTracker.stop(); } catch { /* ignore */ }
 	try { controlServer?.close(); } catch { /* ignore */ }
 	try { await client.destroy(); } catch { /* ignore */ }
 	try { await restAgent?.close?.(); } catch { /* ignore */ }
@@ -150,6 +206,10 @@ const controlServer = startControlApi({
 	getClient: () => client,
 	getGuild: getTargetGuild,
 	getInviteStats: () => inviteHandler.getCacheStats(),
+	getSigameMonitor: () => sigameMonitor,
+	onConfigSaved: () => {
+		sigameMonitor.start();
+	},
 	onRestartRequest: () => shutdown('ADMIN_RESTART', 0),
 });
 

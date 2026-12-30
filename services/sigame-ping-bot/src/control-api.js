@@ -6,6 +6,7 @@ import http from 'node:http';
 import { testDiscordConnectivity } from './proxy.js';
 import { auditGuildRoles } from './roles-audit.js';
 import { syncAutoModRule } from './automod.js';
+import { syncGuildCommands } from './commands.js';
 
 function timingSafeEqualStr(a, b) {
 	const ab = Buffer.from(String(a ?? ''), 'utf8');
@@ -49,6 +50,8 @@ export function startControlApi({
 	getClient,
 	getGuild,
 	getInviteStats,
+	getSigameMonitor = null,
+	onConfigSaved = null,
 	onRestartRequest,
 }) {
 	const server = http.createServer(async (req, res) => {
@@ -91,6 +94,8 @@ export function startControlApi({
 					deliveryMode: config.pings.deliveryMode,
 					invitesEnabled: config.invites.enabled,
 					vipGuardEnabled: Boolean(config.vipGuard?.enabled),
+					gatherEnabled: Boolean(config.gather?.enabled),
+					sigameMonitor: getSigameMonitor?.()?.getStatusSnapshot?.() ?? null,
 					inviteCache: getInviteStats?.() ?? { ownInvites: 0, resolvedCache: 0 },
 					stats24h: db.getStats24h(),
 				});
@@ -105,6 +110,7 @@ export function startControlApi({
 			if (url.pathname === '/config' && req.method === 'POST') {
 				const body = await readJsonBody(req);
 				const saved = configStore.save(body?.config ?? body);
+				onConfigSaved?.(saved);
 				sendJson(res, 200, { ok: true, config: saved });
 				return;
 			}
@@ -170,6 +176,11 @@ export function startControlApi({
 					sendJson(res, 200, { ok: true, kind: 'vip', ...data });
 					return;
 				}
+				if (kind === 'gathers') {
+					const data = db.listGatherEvents({ limit, offset });
+					sendJson(res, 200, { ok: true, kind: 'gathers', ...data });
+					return;
+				}
 				const data = db.listPingLogs({ result, limit, offset });
 				sendJson(res, 200, { ok: true, kind: 'pings', ...data });
 				return;
@@ -181,7 +192,46 @@ export function startControlApi({
 
 				if (action === 'reload') {
 					const cfg = configStore.load();
+					onConfigSaved?.(cfg);
 					sendJson(res, 200, { ok: true, action, config: cfg });
+					return;
+				}
+
+				if (action === 'sync-commands') {
+					const resCmd = await syncGuildCommands(getGuild());
+					sendJson(res, 200, { action, ...resCmd });
+					return;
+				}
+
+				if (action === 'sigame-check') {
+					const mon = getSigameMonitor?.();
+					if (!mon) {
+						sendJson(res, 500, { error: 'Монитор SIGame не инициализирован' });
+						return;
+					}
+					const health = await mon.checkHealth();
+					sendJson(res, 200, { ok: true, action, health, outage: mon.getOutageState() });
+					return;
+				}
+
+				if (action === 'outage-on') {
+					const mon = getSigameMonitor?.();
+					const result = await mon.activateOutage({
+						reason: String(body?.reason ?? ''),
+						source: 'manual',
+						startedBy: 'admin-panel',
+					});
+					sendJson(res, 200, { ok: true, action, ...result });
+					return;
+				}
+
+				if (action === 'outage-off') {
+					const mon = getSigameMonitor?.();
+					const result = await mon.deactivateOutage({
+						comment: String(body?.comment ?? ''),
+						source: 'manual',
+					});
+					sendJson(res, 200, { ok: true, action, ...result });
 					return;
 				}
 

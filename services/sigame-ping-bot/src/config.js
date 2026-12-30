@@ -30,6 +30,8 @@ export function normalizeConfig(raw = {}, base = loadDefaultConfig()) {
 	const pingsIn = raw.pings ?? {};
 	const invitesIn = raw.invites ?? {};
 	const vipIn = raw.vipGuard ?? {};
+	const monIn = raw.sigameMonitor ?? {};
+	const gatherIn = raw.gather ?? {};
 	const automodIn = raw.automod ?? {};
 	const messagesIn = raw.messages ?? {};
 
@@ -87,6 +89,12 @@ export function normalizeConfig(raw = {}, base = loadDefaultConfig()) {
 			.filter(Boolean),
 	)].slice(0, 20);
 
+	const statusChannelIds = [...new Set(
+		(Array.isArray(monIn.statusChannelIds) ? monIn.statusChannelIds : (base.sigameMonitor?.statusChannelIds ?? []))
+			.map(cleanSnowflake)
+			.filter(Boolean),
+	)].slice(0, 10);
+
 	const messages = { ...base.messages };
 	for (const key of Object.keys(base.messages)) {
 		if (typeof messagesIn[key] === 'string' && messagesIn[key].trim()) {
@@ -131,6 +139,34 @@ export function normalizeConfig(raw = {}, base = loadDefaultConfig()) {
 			noticeDeleteSec: clampInt(vipIn.noticeDeleteSec, 3, 120, base.vipGuard?.noticeDeleteSec ?? 15),
 			warnOnFirst: vipIn.warnOnFirst !== undefined ? Boolean(vipIn.warnOnFirst) : (base.vipGuard?.warnOnFirst !== false),
 			deleteOnRepeat: vipIn.deleteOnRepeat !== undefined ? Boolean(vipIn.deleteOnRepeat) : (base.vipGuard?.deleteOnRepeat !== false),
+		},
+		sigameMonitor: {
+			enabled: monIn.enabled !== undefined ? Boolean(monIn.enabled) : (base.sigameMonitor?.enabled !== false),
+			checkIntervalSec: clampInt(monIn.checkIntervalSec, 30, 3600, base.sigameMonitor?.checkIntervalSec ?? 150),
+			failThreshold: clampInt(monIn.failThreshold, 1, 20, base.sigameMonitor?.failThreshold ?? 3),
+			recoverThreshold: clampInt(monIn.recoverThreshold, 1, 20, base.sigameMonitor?.recoverThreshold ?? 2),
+			statusChannelIds,
+			staffChannelId: cleanSnowflake(monIn.staffChannelId ?? base.sigameMonitor?.staffChannelId),
+			autoPin: monIn.autoPin !== undefined ? Boolean(monIn.autoPin) : (base.sigameMonitor?.autoPin !== false),
+			autoReplyCooldownMin: clampInt(monIn.autoReplyCooldownMin, 1, 120, base.sigameMonitor?.autoReplyCooldownMin ?? 10),
+			spikeEnabled: monIn.spikeEnabled !== undefined ? Boolean(monIn.spikeEnabled) : (base.sigameMonitor?.spikeEnabled !== false),
+			spikeMinUsers: clampInt(monIn.spikeMinUsers, 1, 50, base.sigameMonitor?.spikeMinUsers ?? 4),
+			spikeWindowMin: clampInt(monIn.spikeWindowMin, 1, 60, base.sigameMonitor?.spikeWindowMin ?? 10),
+			spikeIgnoreMin: clampInt(monIn.spikeIgnoreMin, 5, 360, base.sigameMonitor?.spikeIgnoreMin ?? 30),
+			apiUrl: String(monIn.apiUrl ?? base.sigameMonitor?.apiUrl ?? '').trim().slice(0, 300) || 'https://server2.vladimirkhil.com/api/si/servers/',
+			webUrl: String(monIn.webUrl ?? base.sigameMonitor?.webUrl ?? '').trim().slice(0, 300) || 'https://sigame.vladimirkhil.com/',
+			contentUrl: String(monIn.contentUrl ?? base.sigameMonitor?.contentUrl ?? '').trim().slice(0, 300) || 'https://content2.vladimirkhil.com/',
+		},
+		gather: {
+			enabled: gatherIn.enabled !== undefined ? Boolean(gatherIn.enabled) : (base.gather?.enabled !== false),
+			updateDebounceSec: clampInt(gatherIn.updateDebounceSec, 0, 120, base.gather?.updateDebounceSec ?? 12),
+			emptyCloseSec: clampInt(gatherIn.emptyCloseSec, 0, 600, base.gather?.emptyCloseSec ?? 30),
+			maxActiveHours: clampInt(gatherIn.maxActiveHours, 1, 24, base.gather?.maxActiveHours ?? 2),
+			reopenWindowMin: clampInt(gatherIn.reopenWindowMin, 1, 240, base.gather?.reopenWindowMin ?? 30),
+			ghostCheckSec: clampInt(gatherIn.ghostCheckSec, 0, 600, base.gather?.ghostCheckSec ?? 45),
+			ghostAlertThreshold: clampInt(gatherIn.ghostAlertThreshold, 2, 20, base.gather?.ghostAlertThreshold ?? 3),
+			ghostAlertWindowDays: clampInt(gatherIn.ghostAlertWindowDays, 1, 30, base.gather?.ghostAlertWindowDays ?? 7),
+			hostTipEnabled: gatherIn.hostTipEnabled !== undefined ? Boolean(gatherIn.hostTipEnabled) : (base.gather?.hostTipEnabled !== false),
 		},
 		automod: {
 			ruleId: cleanSnowflake(automodIn.ruleId ?? base.automod.ruleId),

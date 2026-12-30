@@ -100,6 +100,7 @@ export function createPingHandler({
 	db,
 	getConfig,
 	restAgent = undefined,
+	gatherTracker = null,
 	nowFn = () => Date.now(),
 	scheduleDelete = null,
 	deleteRetryDelays = [0, 500, 1500],
@@ -203,7 +204,7 @@ export function createPingHandler({
 		return files.length > 0 ? files : undefined;
 	}
 
-	async function deliverViaWebhook(message, matchedItems, realRoleIds) {
+	async function deliverViaWebhook(message, matchedItems, realRoleIds, channelCfg = null) {
 		const channel = message.channel;
 		let hook = await getOrCreateChannelWebhook(channel, false);
 		if (!hook) {
@@ -226,33 +227,59 @@ export function createPingHandler({
 				: undefined);
 
 		const files = await buildWebhookFiles(message);
+		const baseContent = rewritten || realRoleIds.map(id => `<@&${id}>`).join(' ');
+		const prepared = gatherTracker?.prepareWebhookPayload?.({
+			message,
+			channelCfg,
+			rewrittenContent: baseContent,
+		}) ?? null;
+
 		const payload = {
-			content: rewritten || realRoleIds.map(id => `<@&${id}>`).join(' '),
+			content: prepared ? prepared.content : baseContent,
 			username: displayName,
 			avatarURL,
 			files,
+			...(prepared?.components?.length ? { components: prepared.components } : {}),
 			allowedMentions: { parse: [], roles: realRoleIds },
 		};
 
+		let sentMsg = null;
 		try {
-			await hook.send(payload);
+			sentMsg = await hook.send(payload);
 		} catch (err) {
-			// Если кэшированный вебхук был удалён вручную (10015), пересоздаём один раз
-			hook = await getOrCreateChannelWebhook(channel, true);
-			if (!hook) throw err;
-			await hook.send(payload);
+			if (payload.components && (err?.code === 50035 || err?.code === 50013)) {
+				// Фолбэк на случай не-application-owned вебхука, который не принимает components
+				const fallbackPayload = { ...payload, content: baseContent };
+				delete fallbackPayload.components;
+				sentMsg = await hook.send(fallbackPayload);
+			} else {
+				// Если кэшированный вебхук был удалён вручную (10015), пересоздаём один раз
+				hook = await getOrCreateChannelWebhook(channel, true);
+				if (!hook) throw err;
+				sentMsg = await hook.send(payload);
+			}
+		}
+
+		if (prepared && sentMsg) {
+			await gatherTracker?.onGatherPosted?.({
+				prepared,
+				sentMsg,
+				hook,
+				message,
+				matchedItems,
+			}).catch(err => console.warn('[pings] gatherTracker.onGatherPosted error:', err?.message || err));
 		}
 
 		await deleteMessageReliable(message, 'webhook_relay');
 		return true;
 	}
 
-	async function deliverSuccess(message, config, matchedItems) {
+	async function deliverSuccess(message, config, matchedItems, channelCfg = null) {
 		const realRoleIds = matchedItems.map(m => m.role.realRoleId).filter(Boolean);
 		if (realRoleIds.length === 0) return;
 
 		if (config.pings.deliveryMode === 'webhook') {
-			const sent = await deliverViaWebhook(message, matchedItems, realRoleIds).catch(() => false);
+			const sent = await deliverViaWebhook(message, matchedItems, realRoleIds, channelCfg).catch(() => false);
 			if (sent) return;
 		}
 
@@ -335,9 +362,10 @@ export function createPingHandler({
 				messageId: message.id,
 			});
 			if (isLive && proxyRelayed.length > 0) {
+				const bypassChCfg = (config.channels ?? []).find(c => c.enabled && c.id === channelId) ?? null;
 				let delivered = false;
 				if (config.pings.deliveryMode === 'webhook') {
-					delivered = await deliverViaWebhook(message, matchedItems, proxyRelayed).catch(() => false);
+					delivered = await deliverViaWebhook(message, matchedItems, proxyRelayed, bypassChCfg).catch(() => false);
 				}
 				if (!delivered) {
 					const content = proxyRelayed.map(id => `<@&${id}>`).join(' ');
@@ -645,7 +673,7 @@ export function createPingHandler({
 		const rollback = db.writeCooldownsAtomic(cdEntries);
 
 		try {
-			await deliverSuccess(message, config, matchedItems);
+			await deliverSuccess(message, config, matchedItems, channelCfg);
 		} catch (err) {
 			rollback();
 			db.logPing({
