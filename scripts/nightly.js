@@ -309,7 +309,9 @@ function say(line) {
  * в файл как есть, без отметок времени: там своя разметка ходов, и подпись
  * перед каждой строкой сделала бы её нечитаемой.
  */
-function run(command, args) {
+const HIGHLIGHT_RE = /^\[(разбор|разметка|пересчёт)\].*(разобрано:|ярлык получили|выпуск после Gemini:|fetch failed|прокси\/релей|сеть\/прокси|недоступн)/i;
+
+function run(command, args, { collectHighlights = false } = {}) {
 	return new Promise(resolve => {
 		say(`$ ${command} ${args.join(' ')}`);
 
@@ -331,9 +333,23 @@ function run(command, args) {
 		});
 
 		const errTail = [];
+		const highlights = [];
 		let errBuf = '';
+		let outBuf = '';
 
-		child.stdout.on('data', chunk => log.write(chunk));
+		child.stdout.on('data', chunk => {
+			log.write(chunk);
+			if (!collectHighlights) return;
+			outBuf += chunk.toString('utf8');
+			const lines = outBuf.split(/\r?\n/);
+			outBuf = lines.pop() ?? '';
+			for (const line of lines) {
+				const trimmed = line.trim();
+				if (trimmed && HIGHLIGHT_RE.test(trimmed) && highlights.length < 10) {
+					highlights.push(trimmed);
+				}
+			}
+		});
 		child.stderr.on('data', chunk => {
 			log.write(chunk);
 			errBuf += chunk.toString('utf8');
@@ -350,11 +366,14 @@ function run(command, args) {
 
 		child.on('error', error => {
 			say(`не вышло запустить: ${error.message}`);
-			resolve(1);
+			resolve(collectHighlights ? { code: 1, highlights } : 1);
 		});
 
 		child.on('close', code => {
 			const exitCode = code ?? 1;
+			if (collectHighlights && outBuf.trim() && HIGHLIGHT_RE.test(outBuf.trim()) && highlights.length < 10) {
+				highlights.push(outBuf.trim());
+			}
 			if (errBuf.trim()) {
 				errTail.push(errBuf.trim());
 				if (errTail.length > 15) errTail.shift();
@@ -362,7 +381,7 @@ function run(command, args) {
 			if (exitCode !== 0 && errTail.length > 0) {
 				say(`Последние строки stderr:\n  ${errTail.join('\n  ')}`);
 			}
-			resolve(exitCode);
+			resolve(collectHighlights ? { code: exitCode, highlights } : exitCode);
 		});
 	});
 }
@@ -378,7 +397,7 @@ function trimLogs() {
 
 const minutes = () => ((Date.now() - startedAt.getTime()) / 60000).toFixed(1);
 
-say(`Ночной обход базы начат. Отчёт: ${logFile}`);
+say(`${onlyFresh ? 'Ежечасный обход свежих паков' : 'Ночной обход базы'} начат. Отчёт: ${logFile}`);
 
 // Сверка с полкой — то же самое, что делает запуск сайта (см. scripts/state.js).
 // Дополнять вчерашнюю копию нельзя: работа ляжет поверх устаревшего, а потом
@@ -388,22 +407,38 @@ if (!process.env.GITHUB_ACTIONS && !vpsLocal) {
 	await run(process.execPath, ['--no-warnings', 'scripts/state.js', 'sync']);
 }
 
-// Запоминаем максимальный ID пака до старта, чтобы в vps-local режиме
-// ежечасный обход обновил pack_neighbors инкрементально только для новичков.
-function maxPackageId() {
+// Снимок состояния базы до старта — чтобы честно показывать в логе,
+// сколько новых паков реально вышло на сайт и сколько застряло в ожидании Gemini.
+function readDbSnapshot() {
 	try {
-		if (!fs.existsSync(config.dbPath)) return 0;
+		if (!fs.existsSync(config.dbPath)) {
+			return { maxId: 0, okCount: 0, stagedCount: 0, markedCount: 0 };
+		}
 		const d = new DatabaseSync(config.dbPath, { readOnly: true });
 		try {
-			return Number(d.prepare('SELECT MAX(id) AS id FROM packages').get()?.id ?? 0);
+			const row = d.prepare(`
+				SELECT
+					COALESCE(MAX(id), 0) AS maxId,
+					SUM(CASE WHEN status = 'ok' THEN 1 ELSE 0 END) AS okCount,
+					SUM(CASE WHEN status = 'staged' THEN 1 ELSE 0 END) AS stagedCount,
+					SUM(CASE WHEN topics_at IS NOT NULL THEN 1 ELSE 0 END) AS markedCount
+				FROM packages
+			`).get();
+			return {
+				maxId: Number(row?.maxId ?? 0),
+				okCount: Number(row?.okCount ?? 0),
+				stagedCount: Number(row?.stagedCount ?? 0),
+				markedCount: Number(row?.markedCount ?? 0),
+			};
 		} finally {
 			d.close();
 		}
 	} catch {
-		return 0;
+		return { maxId: 0, okCount: 0, stagedCount: 0, markedCount: 0 };
 	}
 }
-const prevMaxPackId = vpsLocal ? maxPackageId() : 0;
+const beforeSnap = readDbSnapshot();
+const prevMaxPackId = vpsLocal ? beforeSnap.maxId : 0;
 
 /**
  * Сверить итог точечного перескана по реальной базе, а не по коду выхода.
@@ -557,11 +592,12 @@ if (doFresh) {
 	const hasExplicitModel = indexerArgs.some(arg => arg.startsWith('--model='));
 	const hasExplicitFallback = indexerArgs.some(arg => arg === '--fallback' || arg.startsWith('--fallback='));
 
-	const fresh = await run(process.execPath, [...INDEXER_NODE_FLAGS, 'src/indexer.js',
+	const freshRun = await run(process.execPath, [...INDEXER_NODE_FLAGS, 'src/indexer.js',
 		`--steps=${FRESH_STEPS}`, `--fresh=${freshDays}`, `--minutes=${timeLeft()}`,
 		...(hasExplicitModel ? [] : [FRESH_MODEL]),
 		...(hasExplicitFallback ? [] : [FRESH_FALLBACK]),
-		...(onlyFresh ? [TAIL] : []), ...steamCheckArg, ...indexerArgs]);
+		...(onlyFresh ? [TAIL] : []), ...steamCheckArg, ...indexerArgs], { collectHighlights: true });
+	const fresh = freshRun.code;
 
 	// Сорвавшийся забег ночь не отменяет: он про несколько десятков паков,
 	// а впереди вся остальная база. Молчать о нём нельзя — но и бросать
@@ -570,7 +606,12 @@ if (doFresh) {
 		say(`Забег за свежим завершился с кодом ${fresh}. Продолжаю обычным проходом: `
 			+ 'свежие паки в него всё равно попадут, просто не первыми.');
 	} else {
-		say(`Свежее собрано за ${minutes()} мин.${onlyFresh ? '' : ' Дальше — вся остальная база.'}`);
+		for (const line of freshRun.highlights) {
+			say(`  ${line}`);
+		}
+		if (!onlyFresh) {
+			say(`Свежее проверено за ${minutes()} мин. Дальше — вся остальная база.`);
+		}
 	}
 }
 
@@ -622,7 +663,23 @@ if (!onlyFresh) {
 	}
 }
 
-say(`База собрана за ${minutes()} мин.`);
+const afterSnap = readDbSnapshot();
+const publishedDelta = Math.max(0, afterSnap.okCount - beforeSnap.okCount);
+const markedDelta = Math.max(0, afterSnap.markedCount - beforeSnap.markedCount);
+const newRowsDelta = Math.max(0, afterSnap.maxId - beforeSnap.maxId);
+const stagedNow = afterSnap.stagedCount;
+
+if (onlyFresh) {
+	if (publishedDelta > 0 || markedDelta > 0) {
+		say(`Обход свежего завершён за ${minutes()} мин.: вышло на сайт +${publishedDelta}, размечено Gemini +${markedDelta}${stagedNow > 0 ? `, ещё ждут разметку: ${stagedNow}` : ''}.`);
+	} else if (stagedNow > 0) {
+		say(`Обход свежего завершён за ${minutes()} мин.: новых паков на сайте нет (в ожидании разметки Gemini: ${stagedNow} — см. строки выше).`);
+	} else {
+		say(`Обход свежего завершён за ${minutes()} мин.: новых паков нет.`);
+	}
+} else {
+	say(`База собрана за ${minutes()} мин. (на сайт +${publishedDelta}, размечено Gemini +${markedDelta}${stagedNow > 0 ? `, ждут разметку: ${stagedNow}` : ''}).`);
+}
 
 if (!onlyFresh) {
 	try {
@@ -720,16 +777,22 @@ if (vpsLocal) {
 		}
 	}
 
-	try {
-		const d = new DatabaseSync(config.dbPath);
-		d.exec('PRAGMA optimize');
-		d.close();
-	} catch {
-		// не критично
-	}
+	const hasSiteChanges = !onlyFresh || publishedDelta > 0 || markedDelta > 0 || newRowsDelta > 0;
 
-	await purgeVpsCache().catch(() => {});
-	say(`Кэш VPS и живые индексы обновлены. Всё вместе заняло ${minutes()} мин.`);
+	if (hasSiteChanges) {
+		try {
+			const d = new DatabaseSync(config.dbPath);
+			d.exec('PRAGMA optimize');
+			d.close();
+		} catch {
+			// не критично
+		}
+
+		await purgeVpsCache().catch(() => {});
+		say(`Кэш VPS и живые индексы обновлены. Всё вместе заняло ${minutes()} мин.`);
+	} else {
+		say(`Изменений для сайта нет — кэш VPS не сбрасывался. Всё вместе заняло ${minutes()} мин.`);
+	}
 	trimLogs();
 	log.end();
 	process.exit(0);

@@ -1496,3 +1496,55 @@ CREATE TABLE IF NOT EXISTS pack_vk_restricted (
 	checked_at INTEGER NOT NULL,
 	reason TEXT
 );
+
+-- ————— победители и призёры конкурсов паков —————
+CREATE TABLE IF NOT EXISTS contest_winners (
+	contest_id TEXT NOT NULL,
+	pack_key TEXT NOT NULL,
+	package_id INTEGER NOT NULL,
+	place INTEGER NOT NULL DEFAULT 1,
+	label TEXT NOT NULL DEFAULT '',
+	contest_title TEXT NOT NULL DEFAULT '',
+	skin_group TEXT NOT NULL DEFAULT 'newyear',
+	winner_user_id INTEGER REFERENCES users (id) ON DELETE SET NULL,
+	is_public INTEGER NOT NULL DEFAULT 0,
+	featured INTEGER NOT NULL DEFAULT 0,
+	awarded_at INTEGER NOT NULL,
+	awarded_by INTEGER REFERENCES users (id) ON DELETE SET NULL,
+	PRIMARY KEY (contest_id, pack_key)
+);
+
+CREATE INDEX IF NOT EXISTS ix_contest_winners_pack ON contest_winners (pack_key);
+CREATE INDEX IF NOT EXISTS ix_contest_winners_featured ON contest_winners (featured, is_public, awarded_at DESC);
+
+-- ————— настроенное оформление (скин + анимация) конкретного пака —————
+CREATE TABLE IF NOT EXISTS pack_skins (
+	pack_key TEXT PRIMARY KEY,
+	skin_id TEXT NOT NULL,
+	anim_id TEXT NOT NULL DEFAULT 'auto',
+	vignette TEXT NOT NULL DEFAULT 'std',
+	enabled INTEGER NOT NULL DEFAULT 1,
+	source TEXT NOT NULL DEFAULT 'contest',
+	contest_id TEXT,
+	updated_by INTEGER REFERENCES users (id) ON DELETE SET NULL,
+	updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_pack_skins_enabled ON pack_skins (enabled);
+
+-- ————— индивидуальные выдачи скинов / коллекций (на вырост) —————
+CREATE TABLE IF NOT EXISTS pack_skin_grants (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	scope TEXT NOT NULL,
+	target_id TEXT NOT NULL,
+	grant_kind TEXT NOT NULL,
+	grant_value TEXT NOT NULL,
+	note TEXT NOT NULL DEFAULT '',
+	granted_by INTEGER REFERENCES users (id) ON DELETE SET NULL,
+	granted_at INTEGER NOT NULL
+);
+
+CREATE UNIQUE INDEX IF NOT EXISTS ux_pack_skin_grants
+	ON pack_skin_grants (scope, target_id, grant_kind, grant_value);
+CREATE INDEX IF NOT EXISTS ix_pack_skin_grants_target
+	ON pack_skin_grants (scope, target_id);

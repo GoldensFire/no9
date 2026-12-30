@@ -25,6 +25,7 @@ export class GeminiError extends Error {
 		this.fatal = options.fatal ?? false;
 		this.quota = options.quota ?? false;
 		this.overloaded = options.overloaded ?? false;
+		this.transport = options.transport ?? false;
 		this.retryAfterMs = options.retryAfterMs ?? null;
 		this.dayLimit = options.dayLimit ?? null;
 	}
@@ -124,8 +125,11 @@ export function quotaFailureFrom(error) {
 	return { perDay, dayLimit };
 }
 
-/** Отказ «модель перегружена» (503 UNAVAILABLE / high demand). */
+/** Отказ «модель перегружена» (503 UNAVAILABLE / high demand), но не ошибка прокси/релея. */
 export function isOverloadedError(error) {
+	if (error?.transport === true) {
+		return false;
+	}
 	return error?.status === 503 || /high demand|overloaded|UNAVAILABLE/i.test(String(error?.message ?? ''));
 }
 
@@ -188,18 +192,39 @@ export function getLastTransportError() {
 
 /** Разобрать неуспешный HTTP-ответ Gemini в GeminiError. */
 export function parseGeminiError(status, text) {
-	let message = String(text ?? '').slice(0, 300);
+	const raw = String(text ?? '');
+	let message = raw.slice(0, 300);
 	let retryAfterMs = null;
 	let quota = { perDay: false, dayLimit: null };
+	let isJson = false;
 
 	try {
-		const parsed = JSON.parse(text);
-		const errObj = parsed?.error ?? parsed;
-		message = errObj?.message ?? message;
-		retryAfterMs = retryDelayFrom(errObj);
-		quota = quotaFailureFrom(errObj);
+		const parsed = JSON.parse(raw);
+		if (parsed && typeof parsed === 'object') {
+			isJson = true;
+			const errObj = parsed?.error ?? parsed;
+			message = errObj?.message ?? message;
+			retryAfterMs = retryDelayFrom(errObj);
+			quota = quotaFailureFrom(errObj);
+		}
 	} catch {
-		// оставляем сырой фрагмент ответа
+		// не JSON — вероятнее всего HTML/текст от прокси/релея (Render, CF, Fastly)
+	}
+
+	const isHtmlOrProxyError = !isJson && (
+		/^\s*</.test(raw)
+		|| /service suspended|bad gateway|gateway time-?out|error code:\s*5\d\d/i.test(raw)
+		|| (Boolean(config.geminiProxyUrl) && status >= 500)
+	);
+
+	if (isHtmlOrProxyError) {
+		const titleMatch = /<title[^>]*>([^<]+)<\/title>/i.exec(raw);
+		const summary = (titleMatch?.[1] || raw.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim()).slice(0, 120);
+		return new GeminiError(
+			`прокси/релей недоступен (HTTP ${status}${summary ? `: ${summary}` : ''})`,
+			status,
+			{ transport: true, overloaded: false },
+		);
 	}
 
 	return new GeminiError(message, status, {

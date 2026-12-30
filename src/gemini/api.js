@@ -159,11 +159,17 @@ async function call(path, options = {}, { apiKey = config.geminiKey, timeoutMs =
 		throw error;
 	}
 
-	recordTransportSuccess();
-
 	if (!response.ok) {
-		throw parseGeminiError(response.status, text);
+		const err = parseGeminiError(response.status, text);
+		if (err.transport) {
+			recordTransportFailure(err);
+		} else {
+			recordTransportSuccess();
+		}
+		throw err;
 	}
+
+	recordTransportSuccess();
 
 	return JSON.parse(text);
 }
