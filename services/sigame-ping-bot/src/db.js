@@ -139,6 +139,12 @@ export function openBotDb(dbPath) {
 		db.exec("ALTER TABLE active_gathers ADD COLUMN pack_name TEXT NOT NULL DEFAULT ''");
 	}
 
+	// Текст самого сообщения с пингом — чтобы в журнале панели было видно, что написали.
+	const pingLogCols = new Set(db.prepare('PRAGMA table_info(ping_logs)').all().map(c => c.name));
+	if (!pingLogCols.has('excerpt')) {
+		db.exec("ALTER TABLE ping_logs ADD COLUMN excerpt TEXT NOT NULL DEFAULT ''");
+	}
+
 	const stmts = {
 		getCooldown: db.prepare(`
 			SELECT scope, scope_id, role_id, last_role_name, expires_at, triggered_by, channel_id, created_at
@@ -167,8 +173,8 @@ export function openBotDb(dbPath) {
 		`),
 		pruneCooldowns: db.prepare('DELETE FROM cooldowns WHERE expires_at <= ?'),
 		insertPingLog: db.prepare(`
-			INSERT INTO ping_logs (ts, user_id, user_tag, channel_id, voice_id, role_ids, result, detail, remaining_sec, message_id)
-			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			INSERT INTO ping_logs (ts, user_id, user_tag, channel_id, voice_id, role_ids, result, detail, remaining_sec, message_id, excerpt)
+			VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
 		`),
 		insertInviteLog: db.prepare(`
 			INSERT INTO invite_logs (ts, user_id, user_tag, channel_id, invite_code, target_guild_id, source, action)
@@ -284,6 +290,7 @@ export function openBotDb(dbPath) {
 		detail = '',
 		remainingSec = null,
 		messageId = null,
+		excerpt = '',
 	}) {
 		stmts.insertPingLog.run(
 			ts,
@@ -296,6 +303,7 @@ export function openBotDb(dbPath) {
 			String(detail ?? ''),
 			remainingSec === null || remainingSec === undefined ? null : Math.trunc(Number(remainingSec)),
 			messageId ? String(messageId) : null,
+			String(excerpt ?? '').slice(0, 500),
 		);
 	}
 
@@ -594,10 +602,22 @@ export function openBotDb(dbPath) {
 		`).all(String(voiceId ?? ''), Math.trunc(Number(sinceTs) || 0));
 	}
 
+	// Все сборы с живой кнопкой войса — для сверки после перезапуска и по таймеру.
+	function listOpenVoiceGathers() {
+		return db.prepare(`
+			SELECT * FROM active_gathers
+			WHERE voice_id IS NOT NULL AND voice_id != '' AND status IN ('open', 'full')
+			ORDER BY created_at DESC
+		`).all();
+	}
+
+	// Сборы с войсом живы, пока в комнате кто-то есть, — считаем их все. Сборы
+	// без войса никто не закрывает, поэтому их — только свежие, не старше sinceTs.
 	function countActiveGathers(sinceTs = 0) {
 		return Number(db.prepare(`
 			SELECT COUNT(*) AS n FROM active_gathers
-			WHERE status IN ('open', 'full') AND created_at >= ?
+			WHERE status IN ('open', 'full')
+			  AND ((voice_id IS NOT NULL AND voice_id != '') OR created_at >= ?)
 		`).get(Math.trunc(Number(sinceTs) || 0))?.n ?? 0);
 	}
 
@@ -726,6 +746,7 @@ export function openBotDb(dbPath) {
 		getActiveGather,
 		updateActiveGather,
 		listOpenGathersByVoice,
+		listOpenVoiceGathers,
 		countActiveGathers,
 		logGatherEvent,
 		countGatherEvents,

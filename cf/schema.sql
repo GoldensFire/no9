@@ -934,6 +934,7 @@ CREATE TABLE IF NOT EXISTS contest_pack_scores (
 );
 
 CREATE INDEX IF NOT EXISTS ix_contest_pack_scores_contest ON contest_pack_scores (contest_id);
+CREATE INDEX IF NOT EXISTS ix_contest_pack_scores_jury ON contest_pack_scores (jury_id, package_id);
 
 -- Паки, исключённые организатором из конкретного конкурса (например, хештег
 -- попал в описание случайно или работа не соответствует условиям).
@@ -1509,6 +1510,7 @@ CREATE TABLE IF NOT EXISTS contest_winners (
 	winner_user_id INTEGER REFERENCES users (id) ON DELETE SET NULL,
 	is_public INTEGER NOT NULL DEFAULT 0,
 	featured INTEGER NOT NULL DEFAULT 0,
+	jury_comment TEXT NOT NULL DEFAULT '',
 	awarded_at INTEGER NOT NULL,
 	awarded_by INTEGER REFERENCES users (id) ON DELETE SET NULL,
 	PRIMARY KEY (contest_id, pack_key)
@@ -1548,3 +1550,22 @@ CREATE UNIQUE INDEX IF NOT EXISTS ux_pack_skin_grants
 	ON pack_skin_grants (scope, target_id, grant_kind, grant_value);
 CREATE INDEX IF NOT EXISTS ix_pack_skin_grants_target
 	ON pack_skin_grants (scope, target_id);
+
+-- ————— памятные плашки профилей за завершённые конкурсы —————
+-- Хранит снимок участников и жюри завершённых конкурсов (cf/src/library/contest-badges.js),
+-- чтобы плашки сохранялись после роспуска жюри и запуска следующих конкурсов.
+CREATE TABLE IF NOT EXISTS contest_badges (
+	contest_id TEXT NOT NULL,
+	kind TEXT NOT NULL,
+	target_type TEXT NOT NULL,
+	target_id TEXT NOT NULL,
+	label TEXT NOT NULL DEFAULT '',
+	title TEXT NOT NULL DEFAULT '',
+	theme TEXT NOT NULL DEFAULT 'newyear',
+	place INTEGER NOT NULL DEFAULT 0,
+	awarded_at INTEGER NOT NULL,
+	PRIMARY KEY (contest_id, kind, target_type, target_id)
+);
+
+CREATE INDEX IF NOT EXISTS ix_contest_badges_target
+	ON contest_badges (target_type, target_id);

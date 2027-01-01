@@ -135,6 +135,8 @@ export const COLUMNS = [
 	['api_keys', 'scopes', "TEXT NOT NULL DEFAULT 'catalog:read'"],
 	['api_keys', 'last_used_at', 'INTEGER'],
 	['api_daily_stats', 'bytes', 'INTEGER NOT NULL DEFAULT 0'],
+	// Официальный комментарий жюри к паку-победителю конкурса (cf/src/library/pack-skins.js)
+	['contest_winners', 'jury_comment', "TEXT NOT NULL DEFAULT ''"],
 ];
 
 /**

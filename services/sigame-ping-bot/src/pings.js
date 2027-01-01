@@ -346,6 +346,9 @@ export function createPingHandler({
 		const voiceId = message.member?.voice?.channelId ?? null;
 		const isLive = config.pings.mode === 'live';
 		const now = nowFn();
+		// Что человек написал — в журнал панели (колонка excerpt в ping_logs, src/db.js).
+		const excerpt = String(message.content ?? '').replace(/\s+/g, ' ').trim().slice(0, 300)
+			|| (message.attachments?.size ? '📎 вложение' : '');
 
 		// Шаг 1. Иммунитет (Модератор и выше)
 		if (hasBypassAccess(message, config)) {
@@ -360,6 +363,7 @@ export function createPingHandler({
 				result: 'bypass',
 				detail: proxyRelayed.length > 0 ? 'proxy_relayed' : 'direct_real',
 				messageId: message.id,
+				excerpt,
 			});
 			if (isLive && proxyRelayed.length > 0) {
 				const bypassChCfg = (config.channels ?? []).find(c => c.enabled && c.id === channelId) ?? null;
@@ -398,6 +402,7 @@ export function createPingHandler({
 				result: 'wrong_channel',
 				detail: isLive ? 'rejected' : 'dry_run',
 				messageId: message.id,
+				excerpt,
 			});
 			await sendRejection(message, config, text);
 			return { handled: true, result: 'wrong_channel', text };
@@ -420,6 +425,7 @@ export function createPingHandler({
 				result: 'multi_role',
 				detail: gameItems.map(m => m.role.name).join(', '),
 				messageId: message.id,
+				excerpt,
 			});
 			await sendRejection(message, config, text);
 			return { handled: true, result: 'multi_role', text };
@@ -447,6 +453,7 @@ export function createPingHandler({
 				result: 'not_in_voice',
 				detail: voiceId && afkId && voiceId === afkId ? 'afk_channel' : 'no_voice',
 				messageId: message.id,
+				excerpt,
 			});
 			await sendRejection(message, config, text);
 			return { handled: true, result: 'not_in_voice', text };
@@ -489,6 +496,7 @@ export function createPingHandler({
 				detail: activeUserCds.map(c => `${c.role.name}:${c.remSec}s`).join(', '),
 				remainingSec: maxRem,
 				messageId: message.id,
+				excerpt,
 			});
 			await sendRejection(message, config, text);
 			return { handled: true, result: 'user_cd', remainingSec: maxRem, text };
@@ -533,6 +541,7 @@ export function createPingHandler({
 					detail: activeVoiceCds.map(c => `${c.role.name}:${c.remSec}s`).join(', '),
 					remainingSec: maxRem,
 					messageId: message.id,
+					excerpt,
 				});
 				await sendRejection(message, config, text);
 				return { handled: true, result: 'voice_cd', remainingSec: maxRem, text };
@@ -564,6 +573,7 @@ export function createPingHandler({
 					detail: `after:${prevRole}`,
 					remainingSec: remSec,
 					messageId: message.id,
+					excerpt,
 				});
 				await sendRejection(message, config, text);
 				return { handled: true, result: 'user_inter_role_cd', remainingSec: remSec, text };
@@ -593,6 +603,7 @@ export function createPingHandler({
 						detail: `after:${prevRole}`,
 						remainingSec: remSec,
 						messageId: message.id,
+						excerpt,
 					});
 					await sendRejection(message, config, text);
 					return { handled: true, result: 'voice_inter_role_cd', remainingSec: remSec, text };
@@ -612,6 +623,7 @@ export function createPingHandler({
 				result: 'ok',
 				detail: 'dry_run',
 				messageId: message.id,
+				excerpt,
 			});
 			return { handled: true, result: 'ok', dryRun: true };
 		}
@@ -686,6 +698,7 @@ export function createPingHandler({
 				result: 'error',
 				detail: `send_failed: ${err?.message || err}`,
 				messageId: message.id,
+				excerpt,
 			});
 			return { handled: true, result: 'error', error: err?.message || String(err) };
 		}
@@ -700,6 +713,7 @@ export function createPingHandler({
 			result: 'ok',
 			detail: config.pings.deliveryMode,
 			messageId: message.id,
+			excerpt,
 		});
 		return { handled: true, result: 'ok', roleIds: allRealIds };
 	}

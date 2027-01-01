@@ -7,6 +7,7 @@ import { testDiscordConnectivity } from './proxy.js';
 import { auditGuildRoles } from './roles-audit.js';
 import { syncAutoModRule } from './automod.js';
 import { syncGuildCommands } from './commands.js';
+import { labelCooldownRows, labelLogRows } from './log-labels.js';
 
 function timingSafeEqualStr(a, b) {
 	const ab = Buffer.from(String(a ?? ''), 'utf8');
@@ -145,7 +146,7 @@ export function startControlApi({
 					channelId: r.channel_id,
 					createdAt: Number(r.created_at),
 				}));
-				sendJson(res, 200, { ok: true, cooldowns: rows });
+				sendJson(res, 200, { ok: true, cooldowns: labelCooldownRows(rows, getGuild()) });
 				return;
 			}
 
@@ -166,23 +167,22 @@ export function startControlApi({
 				const limit = Number(url.searchParams.get('limit') || 50);
 				const offset = Number(url.searchParams.get('offset') || 0);
 				const result = url.searchParams.get('result') || 'all';
+				const guild = getGuild();
+				const config = configStore.get();
+				const labeled = (k, data) => ({ ok: true, kind: k, ...data, rows: labelLogRows(k, data.rows, guild, config) });
 				if (kind === 'invites') {
-					const data = db.listInviteLogs({ limit, offset });
-					sendJson(res, 200, { ok: true, kind: 'invites', ...data });
+					sendJson(res, 200, labeled('invites', db.listInviteLogs({ limit, offset })));
 					return;
 				}
 				if (kind === 'vip') {
-					const data = db.listVipPingLogs({ limit, offset });
-					sendJson(res, 200, { ok: true, kind: 'vip', ...data });
+					sendJson(res, 200, labeled('vip', db.listVipPingLogs({ limit, offset })));
 					return;
 				}
 				if (kind === 'gathers') {
-					const data = db.listGatherEvents({ limit, offset });
-					sendJson(res, 200, { ok: true, kind: 'gathers', ...data });
+					sendJson(res, 200, labeled('gathers', db.listGatherEvents({ limit, offset })));
 					return;
 				}
-				const data = db.listPingLogs({ result, limit, offset });
-				sendJson(res, 200, { ok: true, kind: 'pings', ...data });
+				sendJson(res, 200, labeled('pings', db.listPingLogs({ result, limit, offset })));
 				return;
 			}
 

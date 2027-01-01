@@ -93,6 +93,8 @@ client.once(Events.ClientReady, async readyClient => {
 		console.log('Целевой сервер пока не найден (добавьте бота на сервер и укажите guildId в /admin).');
 	}
 	sigameMonitor.start();
+	// Сборы, чей войс опустел, пока бот лежал, — снять кнопки; живым — обновить счётчик.
+	gatherTracker.start();
 });
 
 client.on(Events.GuildCreate, async guild => {

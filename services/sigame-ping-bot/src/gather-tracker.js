@@ -2,7 +2,8 @@
 //   • URL-кнопка быстрого входа в войс с живым счётчиком (N/M);
 //   • URL-кнопка «🎮 Лобби SIGame», если в тексте есть ссылка sigame.vladimirkhil.com;
 //   • кнопка «✏️ Дополнить» (Discord Modal) для правки webhook-сообщения автором;
-//   • живое автообновление по VoiceStateUpdate и закрытие пустой комнаты через 30 с;
+//   • живое автообновление по VoiceStateUpdate, пока в войсе есть люди, и снятие кнопок
+//     через 30 с после того, как комната опустела (срока жизни у сбора нет);
 //   • анти-абуз «пинганул и ливнул из пустого войса» (проверка через 45 с);
 //   • подсказка новичкам про отдельную роль @Ведущий.
 
@@ -122,17 +123,12 @@ export function renderGatherMessage({
 		extraLines.push(renderTemplate(messages.gatherPackMeta || '📦 Пак: **{pack}**', { pack: packName }));
 	}
 
-	// Отдельную строку статуса для открытого/заполненного сбора под пингом НЕ пишем —
-	// живой счётчик (в т.ч. 🟢 при заполнении) уже есть прямо на кнопке входа в войс.
-	let statusLine = '';
-	if (gather.status === 'finished') {
-		statusLine = messages.gatherStatusFinished || '-# ⚪ Сбор завершён';
-	} else if (gather.status === 'ghost_left') {
-		statusLine = messages.gatherStatusGhost || '-# ⚠️ Автор покинул войс — комната пуста';
-	}
-
-	if (statusLine) {
-		extraLines.push(statusLine);
+	// Строк статуса «открыт / заполнен / завершён» под пингом НЕ пишем: живой счётчик
+	// (в т.ч. 🟢 при заполнении) стоит на кнопке входа, а когда все вышли — кнопки
+	// просто снимаются, и от сбора остаётся сам текст. Подпись остаётся только у
+	// «пинганул и ливнул» — это предупреждение, а не статус.
+	if (gather.status === 'ghost_left') {
+		extraLines.push(messages.gatherStatusGhost || '-# ⚠️ Автор покинул войс — комната пуста');
 	}
 
 	const suffix = extraLines.length > 0 ? `\n${extraLines.join('\n')}` : '';
@@ -458,10 +454,6 @@ export function createGatherTracker({
 		if (!gather || (gather.status !== 'open' && gather.status !== 'full') || !gather.voice_id) {
 			return false;
 		}
-		const maxMs = Math.max(1, Number(getConfig().gather?.maxActiveHours || 2)) * 3_600_000;
-		if (nowFn() - gather.created_at > maxMs) {
-			return false;
-		}
 		const guild = getGuild?.();
 		if (!guild) return false;
 
@@ -548,11 +540,8 @@ export function createGatherTracker({
 		const affectedVoices = new Set([oldState?.channelId, newState?.channelId].filter(Boolean));
 		if (affectedVoices.size === 0 || oldState?.channelId === newState?.channelId) return;
 
-		const maxMs = Math.max(1, Number(config.gather?.maxActiveHours || 2)) * 3_600_000;
-		const since = nowFn() - maxMs;
-
 		for (const voiceId of affectedVoices) {
-			const gathers = db.listOpenGathersByVoice(voiceId, since);
+			const gathers = db.listOpenGathersByVoice(voiceId);
 			if (gathers.length === 0) continue;
 			const guild = newState?.guild || oldState?.guild || getGuild?.();
 			const voiceCh = guild?.channels?.cache?.get?.(voiceId) ?? null;
@@ -574,8 +563,7 @@ export function createGatherTracker({
 		if (!config.gather?.enabled || !channel?.id) return;
 		if (config.guildId && channel.guild?.id !== config.guildId) return;
 
-		const maxMs = Math.max(1, Number(config.gather?.maxActiveHours || 2)) * 3_600_000;
-		const gathers = db.listOpenGathersByVoice(channel.id, nowFn() - maxMs);
+		const gathers = db.listOpenGathersByVoice(channel.id);
 		for (const g of gathers) {
 			cancelEmptyClose(g.id);
 			const updated = db.updateActiveGather(g.id, { status: 'finished', updatedAt: nowFn() });
@@ -742,7 +730,46 @@ export function createGatherTracker({
 		return false;
 	}
 
+	// Сверка всех живых сборов с войсами. Нужна потому, что таймеры живут в памяти:
+	// если бот лежал, пока комната пустела, VoiceStateUpdate до него не дошёл, и кнопка
+	// «Зайти» висела бы вечно. refresh — заодно обновить счётчики на кнопках (после
+	// перезапуска они могли уехать); без него трогаем только опустевшие комнаты.
+	async function reconcileOpenGathers({ refresh = false } = {}) {
+		if (!getConfig().gather?.enabled) return { checked: 0, emptied: 0 };
+		const guild = getGuild?.();
+		if (!guild) return { checked: 0, emptied: 0 };
+		let emptied = 0;
+		const gathers = db.listOpenVoiceGathers();
+		for (const g of gathers) {
+			const voiceCh = await fetchGuildChannel(guild, g.voice_id);
+			if (countVoiceHumans(voiceCh) <= 0) {
+				emptied += 1;
+				scheduleEmptyClose(g.id);
+			} else if (refresh) {
+				scheduleVoiceSync(g.id);
+			}
+		}
+		return { checked: gathers.length, emptied };
+	}
+
+	let sweepTimer = null;
+
+	function start() {
+		if (sweepTimer) return;
+		reconcileOpenGathers({ refresh: true })
+			.catch(err => console.warn('[gather] сверка сборов не удалась:', err?.message || err));
+		sweepTimer = setInterval(() => {
+			reconcileOpenGathers()
+				.catch(err => console.warn('[gather] сверка сборов не удалась:', err?.message || err));
+		}, 5 * 60_000);
+		sweepTimer.unref?.();
+	}
+
 	function stop() {
+		if (sweepTimer) {
+			clearInterval(sweepTimer);
+			sweepTimer = null;
+		}
 		for (const t of debounceTimers.values()) clearTimeout(t);
 		for (const t of emptyTimers.values()) clearTimeout(t);
 		for (const t of ghostTimers.values()) clearTimeout(t);
@@ -760,6 +787,8 @@ export function createGatherTracker({
 		runGhostCheck,
 		syncVoiceGatherNow,
 		finishGatherAsEmpty,
+		reconcileOpenGathers,
+		start,
 		stop,
 	};
 }

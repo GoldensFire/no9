@@ -17,6 +17,7 @@ import { createGatherTracker, extractSigameLobbyUrl, asksForHost, buildVoiceButt
 import { syncGuildCommands, GUILD_COMMANDS } from '../src/commands.js';
 import { buildRoleRegexChunks } from '../src/automod.js';
 import { auditGuildRoles } from '../src/roles-audit.js';
+import { labelCooldownRows, labelLogRows } from '../src/log-labels.js';
 
 const GUILD_ID = '100000000000000001';
 const AFK_VOICE_ID = '200000000000000099';
@@ -1162,6 +1163,60 @@ test('Волна 1.3: обогащение сборов (кнопка войса
 		assert.deepEqual(webhookEdits.at(-1).payload.components, []);
 		assert.equal(modSent.length, 1);
 		assert.match(modSent[0].embeds[0].title, /Частый выход из войса/);
+
+		// 7. Долгий сбор (> 5 часов): пока в войсе есть люди — кнопка обновляется; когда все вышли —
+		// кнопки убираются, а строки «Сбор завершён» в тексте нет.
+		voiceMembers.set(AUTHOR_ID, { id: AUTHOR_ID, user: { bot: false } });
+		const built2 = h.makeMessage({
+			userId: AUTHOR_ID,
+			channelId: CH_SEARCH,
+			voiceId: VOICE_1,
+			content: `Долгая игра <@&${R_SOLYANKA_PROXY}>`,
+		});
+		built2.msg.channel = searchCh;
+		built2.msg.member.voice = { channelId: VOICE_1, channel: voiceChannel };
+		// Сбрасываем КД, чтобы второй сбор прошёл
+		h.db.clearCooldown({ all: true });
+		const res2 = await pingHandler.handleMessage(built2.msg);
+		assert.equal(res2.result, 'ok');
+		const gatherId2 = hookSends.at(-1).components[0].components[1].custom_id.split(':')[2];
+
+		now += 5 * 3_600_000;
+		voiceMembers.set(OTHER_ID, { id: OTHER_ID, user: { bot: false } });
+		const syncedLate = await gatherTracker.syncVoiceGatherNow(gatherId2);
+		assert.equal(syncedLate, true);
+		assert.equal(webhookEdits.at(-1).payload.components[0].components[0].label, '🔊 Зайти · Солянка 2 (2/6)');
+
+		voiceMembers.clear();
+		await gatherTracker.finishGatherAsEmpty(gatherId2);
+		const emptyEdit = webhookEdits.at(-1).payload;
+		assert.deepEqual(emptyEdit.components, []);
+		assert.equal(emptyEdit.content.includes('Сбор завершён'), false);
+
+		// 8. Журнал пингов сохраняет текст сообщения (excerpt) и подписывает каналы/роли
+		const logs = h.db.listPingLogs({ limit: 5 });
+		assert.ok(logs.rows[0].excerpt.includes('Долгая игра'));
+		const labeled = labelLogRows('pings', logs.rows, {
+			channels: { cache: new Map([[CH_SEARCH, { name: 'поиск-игроков' }], [VOICE_1, { name: 'Солянка 2' }]]) },
+			members: { cache: new Map([[AUTHOR_ID, { displayName: 'Вася' }]]) },
+			roles: { cache: new Map() },
+		}, h.config);
+		assert.equal(labeled[0].channel_name, 'поиск-игроков');
+		assert.equal(labeled[0].voice_name, 'Солянка 2');
+		assert.ok(labeled[0].excerpt.includes('@Солянка'));
+		const labeledCds = labelCooldownRows([{
+			scope: 'voice',
+			scopeId: VOICE_1,
+			roleId: R_SOLYANKA_REAL,
+			triggeredBy: AUTHOR_ID,
+			channelId: CH_SEARCH,
+		}], {
+			channels: { cache: new Map([[CH_SEARCH, { name: 'поиск-игроков' }], [VOICE_1, { name: 'Солянка 2' }]]) },
+			members: { cache: new Map([[AUTHOR_ID, { displayName: 'Вася' }]]) },
+		});
+		assert.equal(labeledCds[0].scopeName, 'Солянка 2');
+		assert.equal(labeledCds[0].triggeredByName, 'Вася');
+		assert.equal(labeledCds[0].channelName, 'поиск-игроков');
 	} finally {
 		gatherTracker.stop();
 		h.db.close();

@@ -166,7 +166,6 @@ export function normalizeConfig(raw = {}, base = loadDefaultConfig()) {
 			enabled: gatherIn.enabled !== undefined ? Boolean(gatherIn.enabled) : (base.gather?.enabled !== false),
 			updateDebounceSec: clampInt(gatherIn.updateDebounceSec, 0, 120, base.gather?.updateDebounceSec ?? 12),
 			emptyCloseSec: clampInt(gatherIn.emptyCloseSec, 0, 600, base.gather?.emptyCloseSec ?? 30),
-			maxActiveHours: clampInt(gatherIn.maxActiveHours, 1, 24, base.gather?.maxActiveHours ?? 2),
 			ghostCheckSec: clampInt(gatherIn.ghostCheckSec, 0, 600, base.gather?.ghostCheckSec ?? 45),
 			ghostAlertThreshold: clampInt(gatherIn.ghostAlertThreshold, 2, 20, base.gather?.ghostAlertThreshold ?? 3),
 			ghostAlertWindowDays: clampInt(gatherIn.ghostAlertWindowDays, 1, 30, base.gather?.ghostAlertWindowDays ?? 7),
