@@ -286,7 +286,7 @@ export async function fetchLiveStreams({ includeJustChatting = true, channels = 
 		for (const tag of GQL_LIVE_TAGS) {
 			try {
 				const d = await gql(`query($t:String!){
-					streams(first:50, options:{languages:[RU], freeformTags:[$t]}){
+					streams(first:30, options:{languages:[RU], freeformTags:[$t]}){
 						edges { node { ${STREAM_NODE} game { name } } }
 					}
 				}`, { t: tag });
