@@ -158,6 +158,7 @@ export function evaluateOwnerMatch(frames, targetKeys, index, { excludeKey = nul
 	const hits = collectHits(frames);
 	const names = collectNames(frames);
 	const latest = frames.at(-1);
+	const latestNames = latest ? collectNames([latest]) : new Map();
 
 	const candidates = [];
 	for (const key of targetKeys) {
@@ -211,13 +212,14 @@ export function evaluateOwnerMatch(frames, targetKeys, index, { excludeKey = nul
 		};
 	}
 
-	if (allowTitleOnly && best.nameHit && best.nameHit.d <= 1 && latest?.sign) {
+	const latestNameHit = latestNames.get(best.key) || null;
+	if (allowTitleOnly && latestNameHit && latestNameHit.d <= 1 && latest?.sign) {
 		return {
 			key: best.key,
 			packName: best.pack?.name || `#${best.key}`,
 			themes: [],
 			startedByTitleOnly: true,
-			reason: `экран названия «${best.nameHit.seen}»`,
+			reason: `экран названия «${latestNameHit.seen}»`,
 		};
 	}
 
@@ -802,8 +804,11 @@ export async function runLiveRecord(o = options()) {
 				session.otherPackStreak++;
 				log(`  ↪ ${session.channel}: похож на чужой пак #${foreign.key} «${foreign.pack?.name || foreign.key}» (${foreign.themes} тем, подряд ${session.otherPackStreak}/2)`);
 				if (session.otherPackStreak >= 2) {
-					log(`🛑 ${session.channel}: начался чужой пак «${foreign.pack?.name || foreign.key}» — останавливаю запись`);
-					await recorder.stop(session.channel, 'other_pack');
+					const unconfirmed = session.startedByTitleOnly && session.matchedThemes.size === 0;
+					log(unconfirmed
+						? `🛑 ${session.channel}: пошёл чужой пак «${foreign.pack?.name || foreign.key}», а тем пака #${session.packKey} так и не было — отменяю ложный старт`
+						: `🛑 ${session.channel}: начался чужой пак «${foreign.pack?.name || foreign.key}» — останавливаю запись`);
+					await recorder.stop(session.channel, unconfirmed ? 'unconfirmed_title' : 'other_pack', { discard: unconfirmed });
 					return;
 				}
 			} else if (ownHit) {
@@ -813,8 +818,11 @@ export async function runLiveRecord(o = options()) {
 			if (!an.sign) {
 				session.noSigameStreak++;
 				if (session.noSigameStreak >= o.noSigameStop) {
-					log(`🛑 ${session.channel}: ${session.noSigameStreak} проверок подряд без SIGame — останавливаю запись`);
-					await recorder.stop(session.channel, 'no_sigame');
+					const unconfirmed = session.startedByTitleOnly && session.matchedThemes.size === 0;
+					log(unconfirmed
+						? `🛑 ${session.channel}: ${session.noSigameStreak} проверок подряд без SIGame и 0 своих тем — отменяю ложный старт`
+						: `🛑 ${session.channel}: ${session.noSigameStreak} проверок подряд без SIGame — останавливаю запись`);
+					await recorder.stop(session.channel, unconfirmed ? 'unconfirmed_title' : 'no_sigame', { discard: unconfirmed });
 					return;
 				}
 			} else {
@@ -913,6 +921,7 @@ export async function runLiveRecord(o = options()) {
 				streams: disc.streams.length,
 				sigameCount: disc.sigameCount,
 				jcCount: disc.jcCount,
+				searchCount: disc.searchCount || 0,
 				checked,
 				sigameFrames,
 				errors,
@@ -922,7 +931,7 @@ export async function runLiveRecord(o = options()) {
 			persistState(true);
 			log(
 				`Круг #${round} (${tookSec} с): в эфире ${disc.streams.length} `
-				+ `(SIGame: ${disc.sigameCount}, JC: ${disc.jcCount}) · проверено ${checked}, `
+				+ `(SIGame: ${disc.sigameCount}, JC: ${disc.jcCount}, поиск: ${disc.searchCount || 0}) · проверено ${checked}, `
 				+ `с SIGame: ${sigameFrames}${errors ? `, сбоев: ${errors}` : ''}`
 				+ `${startedNow ? `, НОВЫХ: ${startedNow}` : ''}`
 				+ ` · активных записей: ${activeAfter}`,

@@ -14,7 +14,7 @@
 import { execFile } from 'node:child_process';
 import fs from 'node:fs';
 import { promisify } from 'node:util';
-import { isSvoyakShow, SIGAME_TITLE_RE } from './plan.js';
+import { isSigame, isSvoyakShow, SIGAME_TITLE_RE } from './plan.js';
 import { MINI_FILTER } from './showman.js';
 import { gql, HEADERS } from './twitch.js';
 
@@ -24,6 +24,122 @@ const FFMPEG = process.env.FFMPEG || 'ffmpeg';
 const FETCH_TIMEOUT_MS = 15_000;
 const MAX_SIGAME_PAGES = 10;
 const MAX_JC_PAGES = 10;
+const HELIX_LIVE_QUERIES = ['sigame', 'сигейм', 'си гейм', 'сигаме', 'сишечка', 'своя игра', 'свою игру', 'свояк', 'своячок'];
+const GQL_LIVE_TAGS = ['sigame', 'сигейм', 'свояигра', 'свояк'];
+const CIS_LANGS = new Set(['', 'ru', 'uk', 'be', 'kk']);
+
+let helixTokenCache = { token: '', expiresAt: 0 };
+
+async function getHelixAppToken(forceRefresh = false) {
+	const clientId = String(process.env.TWITCH_CLIENT_ID || '').trim();
+	const clientSecret = String(process.env.TWITCH_CLIENT_SECRET || '').trim();
+	if (!clientId || !clientSecret) return null;
+	if (!forceRefresh && helixTokenCache.token && Date.now() < helixTokenCache.expiresAt - 60_000) {
+		return { clientId, token: helixTokenCache.token };
+	}
+	const body = new URLSearchParams({
+		client_id: clientId,
+		client_secret: clientSecret,
+		grant_type: 'client_credentials',
+	});
+	const res = await fetch('https://id.twitch.tv/oauth2/token', {
+		method: 'POST',
+		body,
+		signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+	});
+	if (!res.ok) throw new Error(`Twitch OAuth HTTP ${res.status}`);
+	const data = await res.json();
+	if (!data?.access_token) throw new Error('Twitch OAuth не вернул access_token');
+	helixTokenCache = {
+		token: String(data.access_token),
+		expiresAt: Date.now() + Number(data.expires_in || 3600) * 1000,
+	};
+	return { clientId, token: helixTokenCache.token };
+}
+
+async function helixGet(endpoint, retry = true) {
+	const auth = await getHelixAppToken(!retry);
+	if (!auth) return null;
+	const res = await fetch(`https://api.twitch.tv/helix/${endpoint}`, {
+		headers: {
+			'Client-Id': auth.clientId,
+			Authorization: `Bearer ${auth.token}`,
+		},
+		signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+	});
+	if (res.status === 401 && retry) {
+		return helixGet(endpoint, false);
+	}
+	if (!res.ok) throw new Error(`Helix HTTP ${res.status}`);
+	return res.json();
+}
+
+async function fetchHelixLiveByTitle(byLogin) {
+	const auth = await getHelixAppToken();
+	if (!auth) return 0;
+
+	const candidates = new Map();
+	for (const q of HELIX_LIVE_QUERIES) {
+		const data = await helixGet(`search/channels?query=${encodeURIComponent(q)}&live_only=true&first=100`);
+		for (const ch of data?.data || []) {
+			if (!ch?.is_live) continue;
+			const login = String(ch.broadcaster_login || '').trim().toLowerCase();
+			if (!login || byLogin.has(login) || candidates.has(login)) continue;
+			const title = String(ch.title || '');
+			const game = String(ch.game_name || '');
+			const tags = Array.isArray(ch.tags) ? ch.tags.map(t => String(t || '')).filter(Boolean) : [];
+			const matched = isSigame(game) || SIGAME_TITLE_RE.test(title) || tags.some(t => SIGAME_TITLE_RE.test(t));
+			if (!matched || isSvoyakShow({ game, title })) continue;
+			const lang = String(ch.broadcaster_language || '').toLowerCase();
+			if (!isSigame(game) && !CIS_LANGS.has(lang) && !/[а-яё]/i.test(title)) continue;
+			candidates.set(login, {
+				id: '',
+				channel: login,
+				channelName: String(ch.display_name || login),
+				title,
+				game,
+				viewers: 0,
+				startedAt: ch.started_at ? Date.parse(ch.started_at) : Date.now(),
+				archiveVideoId: null,
+				archiveVideoStatus: null,
+				tags,
+				source: 'helix_search',
+			});
+		}
+	}
+
+	if (!candidates.size) return 0;
+
+	// Добираем точный viewer_count и stream.id одним батчем /helix/streams
+	const logins = [...candidates.keys()];
+	for (let i = 0; i < logins.length; i += 100) {
+		const chunk = logins.slice(i, i + 100);
+		const qs = chunk.map(l => `user_login=${encodeURIComponent(l)}`).join('&');
+		try {
+			const sd = await helixGet(`streams?${qs}&first=100`);
+			for (const s of sd?.data || []) {
+				const login = String(s.user_login || '').trim().toLowerCase();
+				const item = candidates.get(login);
+				if (!item) continue;
+				item.id = String(s.id || '');
+				item.viewers = Number.isFinite(s.viewer_count) ? s.viewer_count : 0;
+				if (s.title) item.title = String(s.title);
+				if (s.game_name) item.game = String(s.game_name);
+				if (s.started_at) item.startedAt = Date.parse(s.started_at);
+				if (Array.isArray(s.tags) && s.tags.length) item.tags = s.tags.map(String);
+			}
+		} catch {}
+	}
+
+	let added = 0;
+	for (const [login, item] of candidates) {
+		if (!byLogin.has(login)) {
+			byLogin.set(login, item);
+			added++;
+		}
+	}
+	return added;
+}
 
 const STREAM_NODE = `
 	id
@@ -97,7 +213,7 @@ export async function fetchLiveStreams({ includeJustChatting = true, channels = 
 				errors.push(`канал ${login}: ${e.message}`);
 			}
 		}
-		return { streams: [...byLogin.values()], sigameCount: byLogin.size, jcCount: 0, errors };
+		return { streams: [...byLogin.values()], sigameCount: byLogin.size, jcCount: 0, searchCount: 0, errors };
 	}
 
 	let sigameCount = 0;
@@ -159,9 +275,38 @@ export async function fetchLiveStreams({ includeJustChatting = true, channels = 
 		}
 	}
 
+	let searchCount = 0;
+	if (includeJustChatting) {
+		try {
+			searchCount += await fetchHelixLiveByTitle(byLogin);
+		} catch (e) {
+			errors.push(`Helix поиск: ${e.message}`);
+		}
+
+		for (const tag of GQL_LIVE_TAGS) {
+			try {
+				const d = await gql(`query($t:String!){
+					streams(first:50, options:{languages:[RU], freeformTags:[$t]}){
+						edges { node { ${STREAM_NODE} game { name } } }
+					}
+				}`, { t: tag });
+				for (const e of d?.streams?.edges || []) {
+					const gameName = String(e?.node?.game?.name || '');
+					const item = toStreamItem(e?.node, gameName, 'gql_tag');
+					if (!item || byLogin.has(item.channel)) continue;
+					if (isSvoyakShow({ game: gameName, title: item.title })) continue;
+					byLogin.set(item.channel, item);
+					searchCount++;
+				}
+			} catch (e) {
+				errors.push(`GQL тег ${tag}: ${e.message}`);
+			}
+		}
+	}
+
 	// Сначала каналы с большим числом зрителей (обычно стабильнее битрейт и интереснее)
 	const streams = [...byLogin.values()].sort((a, b) => b.viewers - a.viewers);
-	return { streams, sigameCount, jcCount, errors };
+	return { streams, sigameCount, jcCount, searchCount, errors };
 }
 
 async function fetchWithTimeout(url, opts = {}) {

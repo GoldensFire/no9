@@ -405,6 +405,7 @@ export class LiveRecorder {
 			} catch {}
 		}
 
+		const metaPath = finalPath.replace(/\.(mp4|ts)$/i, '.json');
 		const summary = {
 			channel: session.channel,
 			channelName: session.channelName,
