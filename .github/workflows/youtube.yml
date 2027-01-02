@@ -92,6 +92,20 @@ jobs:
             node --no-warnings scripts/pack-discovery.js --platforms=youtube --limit=20
           fi
 
+      # Обратный кросс-мост YouTube → Twitch / VK Live / VK Видео / Rutube / Telegram / вторые YT-каналы
+      # Запускаем ДО «Смотреть YouTube», чтобы свежеоткрытые YT-каналы сразу попали в этот же прогон.
+      - name: Обратный кросс-мост YouTube
+        if: inputs.videos == '' && inputs.dry != true
+        continue-on-error: true
+        env:
+          VPS_URL: ${{ secrets.VPS_URL }}
+          VPS_INTERNAL_TOKEN: ${{ secrets.VPS_INTERNAL_TOKEN }}
+          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
+        run: |
+          if [ -n "$VPS_URL" ] && [ -n "$VPS_INTERNAL_TOKEN" ]; then
+            node --no-warnings scripts/youtube-reverse-bridge.js --limit=250 --only-if-due=7
+          fi
+
       # Словарь тем (~4 МБ gzip) скачивается напрямую с VPS (/_internal/dict/themes.json.gz)
       # внутри buildIndexAuto — 250+ МБ полка state.tgz больше не нужна.
       - name: Смотреть YouTube
@@ -130,20 +144,6 @@ jobs:
             args+=(--dry)
           fi
           node --no-warnings scripts/youtube.js "${args[@]}"
-
-      # Обратный кросс-мост YouTube → Twitch / VK Live / VK Видео / Rutube / Telegram / вторые YT-каналы
-      # (раз в неделю по 250 паковых каналов — работает через бесплатный InnerTube с Actions).
-      - name: Обратный кросс-мост YouTube
-        if: inputs.videos == '' && inputs.dry != true
-        continue-on-error: true
-        env:
-          VPS_URL: ${{ secrets.VPS_URL }}
-          VPS_INTERNAL_TOKEN: ${{ secrets.VPS_INTERNAL_TOKEN }}
-          YOUTUBE_API_KEY: ${{ secrets.YOUTUBE_API_KEY }}
-        run: |
-          if [ -n "$VPS_URL" ] && [ -n "$VPS_INTERNAL_TOKEN" ]; then
-            node --no-warnings scripts/youtube-reverse-bridge.js --limit=250 --only-if-due=7
-          fi
 
       - name: Подробности
         if: always()

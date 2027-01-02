@@ -243,8 +243,21 @@ function createRapidWorker(pythonBin, scriptPath, threads) {
 		isDead: () => dead,
 		async run(png) {
 			if (dead) throw new Error('RapidOCR worker dead');
-			await start();
+			if (busy) throw new Error('RapidOCR worker busy');
+			// Занимаем воркер СРАЗУ синхронно (до await start()), иначе при первом
+			// параллельном пакете кадров pump() отдаст все кадры одному воркеру
+			// и они перезапишут current, навсегда повесив Promise.all.
 			busy = true;
+			try {
+				await start();
+			} catch (err) {
+				busy = false;
+				throw err;
+			}
+			if (dead) {
+				busy = false;
+				throw new Error('RapidOCR worker dead');
+			}
 			return new Promise((resolve, reject) => {
 				const timer = setTimeout(() => {
 					try { child?.kill('SIGKILL'); } catch { /* ignore */ }
@@ -294,6 +307,13 @@ export function rapidOcrPool(workers = ocrWorkers()) {
 	};
 
 	const pump = () => {
+		if (fallback) {
+			while (queue.length > 0) {
+				const job = queue.shift();
+				fallback(job.png).then(job.resolve, job.reject);
+			}
+			return;
+		}
 		while (queue.length > 0) {
 			const idx = pool.findIndex(w => w.isIdle());
 			if (idx === -1) break;
