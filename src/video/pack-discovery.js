@@ -79,11 +79,12 @@ function buildSearchQuery(packName) {
 /** Загрузить Топ-N популярных паков с числом живых стримов (приоритет — 0 стримов). */
 async function loadTopCandidatePacks(topLimit = 500) {
 	const rows = await askRows(`SELECT p.id, p.name, ${PACK_KEY_SQL} AS pack_key,
-		COALESCE(p.started_games, 0) AS started_games,
+		COALESCE(s.started_games, 0) AS started_games,
 		(SELECT COUNT(*) FROM pack_streams ps WHERE ps.pack_key = ${PACK_KEY_SQL} AND ps.alive = 1) AS stream_count
 		FROM packages p
+		LEFT JOIN stats s ON s.package_id = p.id
 		WHERE p.status = 'ok' AND p.copy_of IS NULL
-		ORDER BY COALESCE(p.started_games, 0) DESC
+		ORDER BY COALESCE(s.started_games, 0) DESC
 		LIMIT ${Math.max(50, Math.min(2000, Math.trunc(topLimit) * 2))}`);
 
 	// Считаем уникальность нормализованного названия среди топа
