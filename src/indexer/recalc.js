@@ -14,6 +14,7 @@ import { toLevel } from '../stats.js';
 import { toPrimary } from '../topics.js';
 import { cleanArea, isCategoryName, isFormatMarker } from '../franchise.js';
 import { subjectKey, subjectName } from '../subject.js';
+import { targeted } from './options.js';
 import { say } from './progress.js';
 import { targetSql } from './queue.js';
 
@@ -49,7 +50,9 @@ function recalcLevels() {
 		}
 	}
 
-	say('recalc', `уровни: обработано ${rows.length}, оценку получили ${changed}`);
+	if (!targeted) {
+		say('recalc', `уровни: обработано ${rows.length}, оценку получили ${changed}`);
+	}
 }
 
 /**
@@ -226,10 +229,12 @@ function recalcTopics() {
 		}
 	}
 
-	say('recalc', `тематики: обработано ${rows.length}, ярлык получили ${labelled}`
-		+ `${dropped > 0 ? `, у ${dropped} сменился тип — жанры переспросим` : ''}`
-		+ `${cleaned > 0 ? `, у ${cleaned} убрана область, повторявшая ярлык` : ''}`
-		+ `${whole > 0 ? `, у ${whole} предмет назван во всех темах — это паки про одно` : ''}`);
+	if (!targeted) {
+		say('recalc', `тематики: обработано ${rows.length}, ярлык получили ${labelled}`
+			+ `${dropped > 0 ? `, у ${dropped} сменился тип — жанры переспросим` : ''}`
+			+ `${cleaned > 0 ? `, у ${cleaned} убрана область, повторявшая ярлык` : ''}`
+			+ `${whole > 0 ? `, у ${whole} предмет назван во всех темах — это паки про одно` : ''}`);
+	}
 }
 
 /**
@@ -287,8 +292,10 @@ function recalcOffsite() {
 	const unknown = db.prepare(`SELECT COUNT(*) AS c FROM packages p
 		WHERE p.status = 'ok' AND p.media_offsite IS NULL${target.where}`).get(...target.params).c;
 
-	say('recalc', `чужие ссылки: убрано с сайта ${hidden}, возвращено ${back}`
-		+ `${unknown > 0 ? `, не считано ещё у ${unknown} паков` : ''}`);
+	if (!targeted || hidden > 0 || back > 0) {
+		say('recalc', `чужие ссылки: убрано с сайта ${hidden}, возвращено ${back}`
+			+ `${unknown > 0 ? `, не считано ещё у ${unknown} паков` : ''}`);
+	}
 }
 
 /**
@@ -313,8 +320,10 @@ function recalcObscene() {
 	const total = db.prepare(`SELECT COUNT(*) AS c FROM packages p
 		WHERE p.obscene = 1${target.where}`).get(...target.params).c;
 
-	say('recalc', `непристойные названия: закрыто от индексации ${marked}, `
-		+ `открыто обратно ${cleared}, всего под запретом ${total}`);
+	if (!targeted || marked > 0 || cleared > 0) {
+		say('recalc', `непристойные названия: закрыто от индексации ${marked}, `
+			+ `открыто обратно ${cleared}, всего под запретом ${total}`);
+	}
 }
 
 /**
@@ -383,7 +392,9 @@ function recalcLanguages() {
 		}
 	}
 
-	say('recalc', `язык пака: проверено по темам ${rows.length}, переписано ${changed}`);
+	if (!targeted || changed > 0) {
+		say('recalc', `язык пака: проверено по темам ${rows.length}, переписано ${changed}`);
+	}
 }
 
 /**
@@ -470,8 +481,10 @@ export function recalcUnplayable() {
 		throw error;
 	}
 
-	say('recalc', `неиграбельные паки: проверено ${rows.length}, помечено ${sameCount + emptyCount} `
-		+ `(одни и те же вопросы: ${sameCount}, пустые вопросы: ${emptyCount})`);
+	if (!targeted || sameCount > 0 || emptyCount > 0) {
+		say('recalc', `неиграбельные паки: проверено ${rows.length}, помечено ${sameCount + emptyCount} `
+			+ `(одни и те же вопросы: ${sameCount}, пустые вопросы: ${emptyCount})`);
+	}
 }
 
 /** Общий пересчёт по сохранённым данным: и уровни, и ярлыки, и чужие ссылки, и названия. */
@@ -482,6 +495,8 @@ export function recalcAll() {
 	recalcOffsite();
 	recalcObscene();
 	recalcLanguages();
-	recalcTwins();
+	if (!targeted) {
+		recalcTwins();
+	}
 	recalcUnplayable();
 }

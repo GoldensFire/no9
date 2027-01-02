@@ -56,7 +56,7 @@ export const INLINE_SCRIPT_HASHES = [
 	// связки едут с defer и на месте своего тега уже не выполняются
 	'sha256-ZUHVyGR+wACXiNCxgfa0Mnw1bk074QdlqbsoKFI1KMI=',
 	// Счётчик Яндекс.Метрики
-	'sha256-bI489q0eurIMH4NrGWTz2xuNDsc5S/pTQNqu38P3F7c=',
+	'sha256-8AyGK0X2CF7mzWVJF6J2AAea72ybRHgB6klCKWrc/gk=',
 	// Правила подгрузки страницы пака по нажатию на ссылку — <script
 	// type="speculationrules"> на страницах с карточками (web/index.html и соседи).
 	// Встроенные правила браузер пропускает только по отпечатку, как и скрипты:

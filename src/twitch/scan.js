@@ -14,7 +14,8 @@ import { linesOf } from './ocr.js';
 import { COARSE, grid, MAX_FRAMES, merge, openings, planKey, STEP, STRETCH, windowsOf } from './plan.js';
 import { inspectShowman, judgeHostBot } from './showman.js';
 import { openMedia, SubOnly } from './twitch.js';
-import { collectHits, collectNames, judge } from './verdict.js';
+import { collectHits, collectNames, collectQuestionHits, judge } from './verdict.js';
+import { packOcrHints } from '../video/hints.js';
 
 const DOWNLOADS = 6;
 
@@ -74,7 +75,16 @@ export async function scanVod(video, ctx) {
 				}
 				const an = analyzeFrame(lines, ctx.index);
 				// words — для marks: что держалось на экране (src/twitch/marks.js)
-				frames.set(t, { t: at, matches: an.matches, names: an.names, sign: an.sign, words: frameWords(lines), host });
+				frames.set(t, {
+					t: at,
+					matches: an.matches,
+					names: an.names,
+					qMatches: an.qMatches,
+					sign: an.sign,
+					words: frameWords(lines),
+					host,
+					rawLines: an.sign ? lines : null,
+				});
 			}
 		};
 		await Promise.all(Array.from({ length: Math.min(DOWNLOADS + 2, todo.length) }, worker));
@@ -134,7 +144,11 @@ export async function scanVod(video, ctx) {
 	}
 
 	const hits = collectHits(shot);
-	const { packs, near, names, inside } = judge(hits, ctx.index, collectNames(shot));
+	const signs = shot.filter(f => f.sign).length;
+	const { packs, near, names, inside } = judge(hits, ctx.index, collectNames(shot), undefined, {
+		qHits: collectQuestionHits(shot),
+		signs,
+	});
 	// Что держалось на экране, пока шёл пак: по этому обход потом решает,
 	// одна это игра с другой записью того же пака или нет (src/twitch/marks.js),
 	// и был ли ведущим бот Леонардо да Винчи большую часть игры (src/twitch/showman.js).
@@ -142,6 +156,9 @@ export async function scanVod(video, ctx) {
 		p.marks = marksOf(shot, p, themeWordsOf(ctx.index, p.key));
 		p.hostBot = judgeHostBot(shot, p);
 	}
+	const ocrHints = packs.length === 0 && signs >= 5
+		? packOcrHints(shot.filter(f => f.sign && f.rawLines?.length))
+		: null;
 	log(`  ${video.id}: ${shot.length} кадров${errors ? `, ошибок ${errors}` : ''}, тем ${hits.size}, паков ${packs.length}`);
 	return {
 		status: 'done',
@@ -150,13 +167,14 @@ export async function scanVod(video, ctx) {
 		frames: shot.length,
 		errors,
 		lastError,
-		signs: shot.filter(f => f.sign).length,
+		signs,
 		planKey: planKey(plan.mode, media?.variant || 'cache'),
 		hits,
 		packs,
 		near,
 		names,
 		inside,
+		ocrHints,
 		ms: Date.now() - started,
 	};
 }

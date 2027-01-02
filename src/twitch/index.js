@@ -10,6 +10,7 @@ import { gunzipSync } from 'node:zlib';
 import { DatabaseSync } from 'node:sqlite';
 import { normalizeRounds, packKey } from '../keys.js';
 import { allowedDist, lev, skel, trigrams } from './text.js';
+import { loadWeakQuestionIndex } from './questions.js';
 import { hasVpsConfig, VPS_ENV } from '../../scripts/deploy/wrangler.js';
 
 // Триграмма, которая есть у тысяч тем («по », « на»), кандидатов не отбирает,
@@ -40,26 +41,39 @@ export function buildIndex(dbPath) {
  *     /_internal/dict/themes.json.gz (~4 МБ) напрямую с VPS.
  */
 export async function buildIndexAuto(dbPath) {
+	let index;
 	if (dbPath && fs.existsSync(dbPath)) {
-		return buildIndex(dbPath);
+		index = buildIndex(dbPath);
+	} else {
+		if (!hasVpsConfig()) {
+			throw new Error(`База ${dbPath} не найдена, и не заданы VPS_URL / VPS_INTERNAL_TOKEN для загрузки словаря тем.`);
+		}
+
+		const url = `${VPS_ENV.VPS_URL}/_internal/dict/themes.json.gz`;
+		const res = await fetch(url, {
+			headers: { Authorization: `Bearer ${VPS_ENV.VPS_INTERNAL_TOKEN}` },
+			signal: AbortSignal.timeout(60_000),
+		});
+		if (!res.ok) {
+			throw new Error(`Не удалось загрузить словарь тем с VPS (${res.status})`);
+		}
+		const buf = Buffer.from(await res.arrayBuffer());
+		const raw = buf[0] === 0x1f && buf[1] === 0x8b ? gunzipSync(buf) : buf;
+		const rows = JSON.parse(raw.toString('utf8'));
+		index = buildIndexFromRows(rows);
 	}
 
-	if (!hasVpsConfig()) {
-		throw new Error(`База ${dbPath} не найдена, и не заданы VPS_URL / VPS_INTERNAL_TOKEN для загрузки словаря тем.`);
+	// Дожим слабых по темам паков (< 3 structDistinctive тем) через шинглы вопросов
+	// из embeddings.db (локально или с VPS /_internal/dict/weak-questions.json.gz).
+	try {
+		const qIdx = await loadWeakQuestionIndex(dbPath, index);
+		if (qIdx && qIdx.questionCount > 0) {
+			index.questions = qIdx;
+		}
+	} catch {
+		// Вторичный индекс вопросов необязателен — основной обход не срываем
 	}
-
-	const url = `${VPS_ENV.VPS_URL}/_internal/dict/themes.json.gz`;
-	const res = await fetch(url, {
-		headers: { Authorization: `Bearer ${VPS_ENV.VPS_INTERNAL_TOKEN}` },
-		signal: AbortSignal.timeout(60_000),
-	});
-	if (!res.ok) {
-		throw new Error(`Не удалось загрузить словарь тем с VPS (${res.status})`);
-	}
-	const buf = Buffer.from(await res.arrayBuffer());
-	const raw = buf[0] === 0x1f && buf[1] === 0x8b ? gunzipSync(buf) : buf;
-	const rows = JSON.parse(raw.toString('utf8'));
-	return buildIndexFromRows(rows);
+	return index;
 }
 
 export function buildIndexFromRows(rows) {

@@ -9,16 +9,30 @@ export const PLAG_KINDS = new Set(['pack', 'compiled', 'partial', 'trace']);
 export const STEAM_DUPE_MODES = new Set(['1', 'all', 'exact', 'near', 'near_renamed']);
 
 /**
- * Распознаёт в строке поиска ссылку Мастерской Steam, голый publishedfileid
- * или SteamID64 аккаунта (только для админа — см. steam-moderation-plan.md, раздел 4.3).
+ * Распознаёт в строке поиска ссылку Мастерской Steam, голый publishedfileid,
+ * SteamID64 аккаунта или прямой номер пака FirePacks (`#12345` / ссылка `/pack/12345`).
  *
- * @returns {{kind: 'steam_id' | 'creator_id', value: string} | null}
+ * @returns {{kind: 'steam_id' | 'creator_id' | 'pack_id', value: string} | null}
  */
 export function parseSteamQuery(raw) {
 	const text = String(raw ?? '').trim();
 
 	if (!text) {
 		return null;
+	}
+
+	// Прямая ссылка на страницу пака FirePacks: firepacks.net/pack/12345-...
+	const packUrl = /(?:firepacks\.net|^)\/(?:(?:en|uk|kk)\/)?pack\/(\d{1,7})(?:[-/?#]|$)/i.exec(text);
+
+	if (packUrl) {
+		return { kind: 'pack_id', value: packUrl[1] };
+	}
+
+	// Явный номер пака FirePacks: #12345
+	const packHash = /^#(\d{1,7})$/.exec(text);
+
+	if (packHash) {
+		return { kind: 'pack_id', value: packHash[1] };
 	}
 
 	// Ссылка на элемент Мастерской: steamcommunity.com/sharedfiles/filedetails/?id=3635881022

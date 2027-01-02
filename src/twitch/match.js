@@ -16,7 +16,7 @@
 
 import { allowedDist, findApprox, hasLetters, lev, norm, preText, skelOf, trigrams } from './text.js';
 
-// Фразы интерфейса SIGame (SIOnline, localization.ts, ru). Вырезаются
+// Фразы интерфейса SIGame (SIOnline, localization.ts: ru / uk / en). Вырезаются
 // из строк до сравнения: «Для ответа на вопрос…», «следующий вопрос» давали
 // ложную тему «Вопрос» на трёх десятках кадров каждой записи.
 const STOP_PHRASES = [
@@ -28,10 +28,27 @@ const STOP_PHRASES = [
 	'источники вопроса', 'авторы вопроса', 'жалоба на вопрос', 'выбор вопроса',
 	// экран сведений об игре и заставки начала
 	'автор игры владимир хиль', 'игра началась', 'темы игры', 'дата создания пакета',
+	// украинский интерфейс SIOnline
+	'для відповіді на питання', 'натискайте на кнопку', 'наступне питання',
+	'коментарі до питання', 'правильна відповідь', 'правильні відповіді',
+	'неправильна відповідь', 'неправильні відповіді', 'теми раунду', 'гра закінчена',
+	'питання зі ставкою', 'питання з секретом', 'питання для всіх', 'питання для себе',
+	'відповідь гравця', 'без ставки', 'час на відповідь', 'введіть відповідь',
+	'пакет питань', 'вибір питання', 'гра почалася', 'теми гри', 'дата створення пакета',
+	// английский интерфейс SIOnline
+	'press the button', 'next question', 'correct answer', 'correct answers',
+	'wrong answer', 'wrong answers', 'round themes', 'game over', 'stake question',
+	'secret question', 'question for all', 'question for self', 'player answer',
+	'answer time', 'enter answer', 'question package', 'choose a question',
+	'game started', 'game themes', 'author vladimir khil',
 ].map(s => skelOf(norm(s)).split(' '));
 
 // Одиночные слова интерфейса — вырезаются, только когда строка из них и состоит
-const STOP_WORDS = new Set(['вопрос', 'ответ', 'пас', 'раунд', 'финал', 'тема', 'ставка', 'дальше']);
+const STOP_WORDS = new Set([
+	'вопрос', 'ответ', 'пас', 'раунд', 'финал', 'тема', 'ставка', 'дальше',
+	'питання', 'відповідь', 'далі',
+	'question', 'answer', 'pass', 'round', 'final', 'theme', 'stake', 'next',
+].map(w => skelOf(norm(w))));
 
 const MAX_TAIL = 12;
 
@@ -249,5 +266,7 @@ export function analyzeFrame(rawLines, index) {
 		seenName.add(hit.name.skel);
 		names.push({ name: hit.name, d: hit.d, seen: c.seen.slice(0, 120) });
 	}
-	return { matches, names, sign, struct, iface };
+	// Вторичный поиск по шинглам текстов вопросов для слабых паков (< 3 опознающих тем)
+	const qMatches = index.questions ? index.questions.matchTokens(docToks) : [];
+	return { matches, names, qMatches, sign, struct, iface };
 }

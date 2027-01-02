@@ -177,6 +177,7 @@ function normalizeDataVideo(item) {
 		channelTitle: String(sn.channelTitle || ''),
 		title: String(sn.title || ''),
 		description: String(sn.description || ''),
+		tags: Array.isArray(sn.tags) ? sn.tags.map(String) : [],
 		publishedAt: Date.parse(sn.publishedAt) || 0,
 		length,
 		views,
@@ -222,6 +223,7 @@ function normalizePlayerVideo(id, data) {
 		channelTitle: String(vd.author || mf.ownerChannelName || ''),
 		title: String(vd.title || mf.title?.simpleText || ''),
 		description: String(vd.shortDescription || mf.description?.simpleText || ''),
+		tags: Array.isArray(vd.keywords) ? vd.keywords.map(String) : [],
 		publishedAt,
 		length,
 		views,
@@ -267,8 +269,8 @@ async function searchVideosInnertube(query, { maxPages = 1, days = 7, order = 'd
 					(vr.badges || []).some(b => /LIVE/i.test(b.metadataBadgeRenderer?.style || '') || /эфир/i.test(b.metadataBadgeRenderer?.label || ''))
 					|| (!dur && !vr.lengthText?.simpleText)
 				);
-				// Если в выдаче видна длина и ролик короче 15 мин — не тратим на него videosById
-				if (dur > 0 && dur < 900) continue;
+				// Если в выдаче видна длина и ролик короче 10 мин — не тратим на него videosById
+				if (dur > 0 && dur < 600) continue;
 				seen.add(vr.videoId);
 				const title = (vr.title?.runs || []).map(r => r.text).join('') || vr.title?.simpleText || '';
 				const channelTitle = vr.ownerText?.runs?.[0]?.text || '';
@@ -748,7 +750,7 @@ async function playlistVideosInnertube(playlistId, { maxResults = 100, seen = ne
 		const badgeText = badges.map(b => b.text).find(Boolean) || '';
 		const isLive = badges.some(b => /LIVE/i.test(b.badgeStyle || '') || /эфир/i.test(b.text || ''));
 		const dur = parseClockDuration(badgeText);
-		if (dur > 0 && dur < 900) return;
+		if (dur > 0 && dur < 600) return;
 		const meta = lm.metadata?.lockupMetadataViewModel;
 		const title = meta?.title?.content || '';
 		const rows = meta?.metadata?.contentMetadataViewModel?.metadataRows || [];
@@ -772,7 +774,7 @@ async function playlistVideosInnertube(playlistId, { maxResults = 100, seen = ne
 	const pushPvr = pvr => {
 		if (!pvr?.videoId || seen.has(pvr.videoId) || ids.length >= maxResults) return;
 		const dur = Number(pvr.lengthSeconds || 0) || parseClockDuration(pvr.lengthText?.simpleText);
-		if (dur > 0 && dur < 900) return;
+		if (dur > 0 && dur < 600) return;
 		const title = (pvr.title?.runs || []).map(r => r.text).join('') || pvr.title?.simpleText || '';
 		const ownerRun = pvr.shortBylineText?.runs?.[0] || null;
 		seen.add(pvr.videoId);
@@ -899,6 +901,211 @@ export async function playlistVideos(playlistId, { maxResults = 100, useInnertub
 
 	const fb = await playlistVideosInnertube(pid, { maxResults, seen, ids, items });
 	return { ids: fb.ids, items: fb.items, calls: calls + fb.calls };
+}
+
+const CHANNEL_PLAYLISTS_PARAMS = 'EglwbGF5bGlzdHPyBgoKCEIGCgIQaCIA';
+
+/**
+ * Список публичных плейлистов YouTube-канала через бесплатный InnerTube browse
+ * (вкладка «Плейлисты», поддерживает lockupViewModel 2026 и gridPlaylistRenderer).
+ *
+ * @param {string} channelId UC...
+ * @param {{ maxResults?: number, channelTitle?: string }} [opts]
+ * @returns {Promise<{ playlists: Array<{ id: string, title: string, channelId: string, channelTitle: string }>, calls: number }>}
+ */
+export async function channelPlaylists(channelId, { maxResults = 30, channelTitle = '' } = {}) {
+	if (!/^UC[\w-]{20,}$/.test(String(channelId || ''))) return { playlists: [], calls: 0 };
+	const playlists = [];
+	const seen = new Set();
+	let calls = 0;
+	let continuation = null;
+	const maxPages = Math.max(1, Math.ceil(maxResults / 30));
+
+	const tokenOf = obj => obj?.continuationItemRenderer?.continuationEndpoint?.continuationCommand?.token
+		|| obj?.continuationItemViewModel?.continuationCommand?.innertubeCommand?.continuationCommand?.token
+		|| null;
+
+	const pushEntry = entry => {
+		if (!entry || playlists.length >= maxResults) return;
+		const lm = entry.lockupViewModel || entry.richItemRenderer?.content?.lockupViewModel;
+		if (lm?.contentId && !seen.has(lm.contentId)) {
+			const id = String(lm.contentId).trim();
+			if (/^(?:PL|OL|UU|FL|RDCLAK)[A-Za-z0-9_-]{8,}$/.test(id) || lm.contentType === 'LOCKUP_CONTENT_TYPE_PLAYLIST') {
+				seen.add(id);
+				const title = lm.metadata?.lockupMetadataViewModel?.title?.content || '';
+				playlists.push({ id, title, channelId, channelTitle });
+				return;
+			}
+		}
+		const pr = entry.gridPlaylistRenderer || entry.playlistRenderer || entry.richItemRenderer?.content?.playlistRenderer;
+		if (pr?.playlistId && !seen.has(pr.playlistId)) {
+			seen.add(pr.playlistId);
+			const title = pr.title?.simpleText || (pr.title?.runs || []).map(r => r.text).join('') || '';
+			playlists.push({ id: String(pr.playlistId), title, channelId, channelTitle });
+		}
+	};
+
+	for (let page = 0; page < maxPages && playlists.length < maxResults; page++) {
+		try {
+			const payload = continuation ? { continuation } : { browseId: channelId, params: CHANNEL_PLAYLISTS_PARAMS };
+			const data = await innertubePost('browse', payload);
+			calls++;
+			const entries = [];
+			let nextToken = null;
+			if (continuation) {
+				const actions = data?.onResponseReceivedActions || data?.onResponseReceivedEndpoints || [];
+				for (const act of actions) {
+					for (const ci of act?.appendContinuationItemsAction?.continuationItems || []) {
+						nextToken = tokenOf(ci) || nextToken;
+						entries.push(ci);
+					}
+				}
+			} else {
+				const tabs = data?.contents?.twoColumnBrowseResultsRenderer?.tabs || [];
+				const tab = tabs.find(t => t.tabRenderer?.selected) || tabs.find(t => /плейлист|playlist/i.test(t.tabRenderer?.title || ''));
+				const rich = tab?.tabRenderer?.content?.richGridRenderer?.contents || [];
+				for (const it of rich) {
+					nextToken = tokenOf(it) || nextToken;
+					entries.push(it);
+				}
+				const sections = tab?.tabRenderer?.content?.sectionListRenderer?.contents || [];
+				for (const sec of sections) {
+					nextToken = tokenOf(sec) || nextToken;
+					for (const isr of sec?.itemSectionRenderer?.contents || []) {
+						nextToken = tokenOf(isr) || nextToken;
+						if (isr?.gridRenderer?.items) {
+							for (const gi of isr.gridRenderer.items) {
+								nextToken = tokenOf(gi) || nextToken;
+								entries.push(gi);
+							}
+						} else if (isr?.shelfRenderer?.content?.horizontalListRenderer?.items) {
+							entries.push(...isr.shelfRenderer.content.horizontalListRenderer.items);
+						} else {
+							entries.push(isr);
+						}
+					}
+				}
+			}
+			for (const e of entries) pushEntry(e);
+			continuation = nextToken;
+			if (!continuation) break;
+		} catch {
+			break;
+		}
+	}
+	return { playlists, calls };
+}
+
+/** Раскрыть редирект YouTube (youtube.com/redirect?...&q=<url>) в реальный внешний URL. */
+export function unwrapYoutubeRedirect(rawUrl) {
+	const s = String(rawUrl || '').trim();
+	if (!s) return '';
+	try {
+		const u = new URL(s.startsWith('http') ? s : `https://${s}`);
+		if (/(?:^|\.)youtube\.com$/i.test(u.hostname) && u.pathname === '/redirect') {
+			const q = u.searchParams.get('q');
+			if (q) return q;
+		}
+	} catch {
+		// оставляем как есть
+	}
+	return s;
+}
+
+function findAboutToken(node, depth = 0) {
+	if (!node || typeof node !== 'object' || depth > 35) return null;
+	const tok = node.continuationEndpoint?.continuationCommand?.token;
+	if (typeof tok === 'string' && tok.length >= 20) return tok;
+	if (Array.isArray(node)) {
+		for (const item of node) {
+			const found = findAboutToken(item, depth + 1);
+			if (found) return found;
+		}
+		return null;
+	}
+	for (const val of Object.values(node)) {
+		if (val && typeof val === 'object') {
+			const found = findAboutToken(val, depth + 1);
+			if (found) return found;
+		}
+	}
+	return null;
+}
+
+function collectFeaturedChannelIds(node, out, depth = 0) {
+	if (!node || typeof node !== 'object' || depth > 24) return;
+	if (Array.isArray(node)) {
+		for (const item of node) collectFeaturedChannelIds(item, out, depth + 1);
+		return;
+	}
+	const ch = node.gridChannelRenderer || node.channelRenderer;
+	if (ch?.channelId && /^UC[\w-]{20,}$/.test(ch.channelId)) {
+		out.add(String(ch.channelId));
+	}
+	for (const val of Object.values(node)) {
+		if (val && typeof val === 'object') collectFeaturedChannelIds(val, out, depth + 1);
+	}
+}
+
+/**
+ * Прочитать вкладку «О канале» (описание + внешние ссылки + рекомендованные каналы)
+ * через бесплатный InnerTube browse (для обратного кросс-моста YouTube → все площадки).
+ *
+ * @param {string} channelId UC...
+ * @returns {Promise<{ channelId: string, title: string, description: string, links: string[], featuredChannelIds: string[], calls: number }>}
+ */
+export async function channelAbout(channelId) {
+	if (!/^UC[\w-]{20,}$/.test(String(channelId || ''))) {
+		return { channelId: String(channelId || ''), title: '', description: '', links: [], featuredChannelIds: [], calls: 0 };
+	}
+	const home = await innertubePost('browse', { browseId: channelId });
+	let calls = 1;
+	const meta = home?.metadata?.channelMetadataRenderer || {};
+	let title = String(meta.title || '');
+	let description = String(meta.description || '');
+	const links = new Set();
+	const featured = new Set();
+
+	collectFeaturedChannelIds(home?.contents, featured);
+
+	const token = findAboutToken(home?.header);
+	if (token) {
+		try {
+			const ab = await innertubePost('browse', { continuation: token });
+			calls++;
+			const eps = ab?.onResponseReceivedEndpoints || ab?.onResponseReceivedActions || [];
+			for (const ep of eps) {
+				const items = ep?.appendContinuationItemsAction?.continuationItems || [];
+				for (const item of items) {
+					const vm = item?.aboutChannelRenderer?.metadata?.aboutChannelViewModel;
+					if (!vm) continue;
+					if (vm.description) description = String(vm.description);
+					for (const l of vm.links || []) {
+						const lvm = l?.channelExternalLinkViewModel;
+						if (!lvm) continue;
+						const cmdUrl = lvm.link?.commandRuns?.[0]?.onTap?.innertubeCommand?.urlEndpoint?.url
+							|| lvm.link?.commandRuns?.[0]?.onTap?.innertubeCommand?.commandMetadata?.webCommandMetadata?.url
+							|| '';
+						const resolved = unwrapYoutubeRedirect(cmdUrl);
+						if (resolved) links.add(resolved);
+						else if (lvm.link?.content) links.add(`https://${String(lvm.link.content).replace(/^https?:\/\//i, '')}`);
+					}
+				}
+			}
+		} catch {
+			// оставляем описание из metadata
+		}
+	}
+
+	featured.delete(channelId);
+	return {
+		channelId,
+		title,
+		description,
+		links: [...links],
+		featuredChannelIds: [...featured],
+		calls,
+	};
 }
 
 /**

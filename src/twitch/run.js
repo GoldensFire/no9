@@ -13,6 +13,8 @@ import { windowsOf } from './plan.js';
 import { details, markdown, windowsText, writeSummary } from './report.js';
 import { scanVod } from './scan.js';
 import { aliveVods, ensureSchema, knownChannels, knownTitles, knownVods, linkGames, markAlive, markVodsGone, notifyStreamOwners, savePackStreams, saveVods, seenChannels, seenWindows, setKvJson } from './store.js';
+import { syncVideoOcrHints } from '../video/hints.js';
+import { pruneTelegramQueue, readTelegramQueue } from '../video/store.js';
 import { checkVideos, videosById } from './twitch.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -105,7 +107,8 @@ export async function run(o = options()) {
 	let lastAliveAt = 0;
 
 	if (index) {
-		console.log(`словарь: ${index.packs.size} паков, ${index.themes.length} тем, ${index.ms} мс; OCR в ${ocrWorkers()} процесса`);
+		const qNote = index.questions ? `, слабых вопр. ${index.questions.questionCount} (${index.questions.packCount} паков)` : '';
+		console.log(`словарь: ${index.packs.size} паков, ${index.themes.length} тем${qNote}, ${index.ms} мс; OCR: ${recognize?.engine || `${ocrWorkers()} проц.`}`);
 	}
 
 	try {
@@ -116,7 +119,7 @@ export async function run(o = options()) {
 				console.log(`\n══════ Twitch волна #${wave} (${new Date(started).toLocaleTimeString('ru-RU')}) ══════`);
 			}
 
-			let known = new Map(), channels = [], titles = [], live = { channels: [], latestAt: 0 }, liveWindows = new Map();
+			let known = new Map(), channels = [], titles = [], live = { channels: [], latestAt: 0 }, liveWindows = new Map(), tgQueue = [];
 			let alive = null;
 			if (useD1) {
 				if (wave === o.wave || started - lastAliveAt >= 864e5) {
@@ -128,6 +131,7 @@ export async function run(o = options()) {
 				titles = await knownTitles(since);
 				live = await seenChannels(since);
 				liveWindows = await seenWindows(since);
+				tgQueue = await readTelegramQueue('twitch');
 			}
 
 			// 1. Что смотреть
@@ -149,13 +153,19 @@ export async function run(o = options()) {
 					seenChannels: live.channels,
 					seenLatestAt: live.latestAt,
 					seenWindows: liveWindows,
+					extraVodIds: tgQueue,
 					rescan: o.rescan,
 					noProbeCap: loopMode || o.deep,
+					deep: Boolean(o.deep || loopMode || wave >= 2),
 					wave,
 				});
 				items = discovery.todo;
 				if (useD1 && discovery.goneRetryIds?.length) {
 					await markVodsGone(discovery.goneRetryIds);
+				}
+				if (useD1 && tgQueue.length) {
+					const doneIds = new Set(known.keys());
+					await pruneTelegramQueue('twitch', doneIds).catch(() => {});
 				}
 			}
 
@@ -194,6 +204,10 @@ export async function run(o = options()) {
 						if (sent) console.log(`  звонков авторам: ${sent}`);
 					}
 					await saveVods([{ ...v, source: item.source, status: res.status, frames: res.frames, signs: res.signs, planKey: res.planKey, error: res.error }]);
+					await syncVideoOcrHints(String(v.id), 'twitch', res).catch(() => {});
+					if (tgQueue.length) {
+						await pruneTelegramQueue('twitch', new Set([String(v.id)])).catch(() => {});
+					}
 				}
 				if (o.saveOcr && cache) fs.writeFileSync(o.saveOcr, JSON.stringify(cache));
 			}
@@ -240,6 +254,7 @@ export async function run(o = options()) {
 			process.off('SIGINT', onSignal);
 			process.off('SIGTERM', onSignal);
 		}
+		recognize?.close?.();
 		if (tmp) fs.rmSync(tmp, { recursive: true, force: true });
 	}
 }

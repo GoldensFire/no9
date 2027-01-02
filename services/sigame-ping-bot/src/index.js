@@ -11,6 +11,8 @@ import { createInviteHandler } from './invites.js';
 import { createVipGuard } from './vip-guard.js';
 import { createSigameMonitor } from './sigame-monitor.js';
 import { createGatherTracker } from './gather-tracker.js';
+import { createBackupManager } from './backup/manager.js';
+import { createBackupGuard } from './backup/guard.js';
 import { syncGuildCommands } from './commands.js';
 import { startControlApi } from './control-api.js';
 
@@ -36,10 +38,12 @@ const inviteHandler = createInviteHandler({ db, getConfig: () => configStore.get
 const client = new Client({
 	intents: [
 		GatewayIntentBits.Guilds,
+		GatewayIntentBits.GuildModeration,
 		GatewayIntentBits.GuildVoiceStates,
 		GatewayIntentBits.GuildMessages,
 		GatewayIntentBits.GuildInvites,
 		GatewayIntentBits.MessageContent,
+		GatewayIntentBits.AutoModerationConfiguration,
 	],
 	partials: [Partials.Message, Partials.Channel],
 	...(restAgent ? { rest: { agent: restAgent } } : {}),
@@ -80,6 +84,24 @@ const vipGuard = createVipGuard({
 	isOutageActive: () => sigameMonitor.isOutageActive(),
 });
 
+const backupManager = createBackupManager({
+	dataDir: DATA_DIR,
+	db,
+	configStore,
+	getClient: () => client,
+	getGuild: getTargetGuild,
+	restAgent,
+});
+
+const backupGuard = createBackupGuard({
+	db,
+	configStore,
+	getClient: () => client,
+	getGuild: getTargetGuild,
+	backupManager,
+});
+backupManager.setGuard(backupGuard);
+
 client.once(Events.ClientReady, async readyClient => {
 	console.log(`Discord Gateway READY: ${readyClient.user.tag} (гильдий: ${readyClient.guilds.cache.size})`);
 	const guild = getTargetGuild();
@@ -95,6 +117,8 @@ client.once(Events.ClientReady, async readyClient => {
 	sigameMonitor.start();
 	// Сборы, чей войс опустел, пока бот лежал, — снять кнопки; живым — обновить счётчик.
 	gatherTracker.start();
+	backupManager.start();
+	backupGuard.start();
 });
 
 client.on(Events.GuildCreate, async guild => {
@@ -122,8 +146,33 @@ client.on(Events.VoiceStateUpdate, (oldState, newState) => {
 client.on(Events.ChannelDelete, async channel => {
 	try {
 		await gatherTracker.handleChannelDelete(channel);
+		await backupGuard.handleChannelDelete(channel);
 	} catch (err) {
 		console.error('Ошибка обработки ChannelDelete:', err);
+	}
+});
+
+client.on(Events.GuildRoleDelete, async role => {
+	try {
+		await backupGuard.handleRoleDelete(role);
+	} catch (err) {
+		console.error('Ошибка обработки GuildRoleDelete:', err);
+	}
+});
+
+client.on(Events.GuildBanAdd, async ban => {
+	try {
+		await backupGuard.handleGuildBanAdd(ban);
+	} catch (err) {
+		console.error('Ошибка обработки GuildBanAdd:', err);
+	}
+});
+
+client.on(Events.AutoModerationRuleDelete, async rule => {
+	try {
+		await backupGuard.handleAutoModRuleDelete(rule);
+	} catch (err) {
+		console.error('Ошибка обработки AutoModerationRuleDelete:', err);
 	}
 });
 
@@ -160,6 +209,7 @@ client.on(Events.MessageUpdate, async (oldMsg, newMsg) => {
 
 client.on(Events.InteractionCreate, async interaction => {
 	try {
+		if (await backupManager.handleInteraction(interaction)) return;
 		if (await sigameMonitor.handleInteraction(interaction)) return;
 		if (await gatherTracker.handleInteraction(interaction)) return;
 		await vipGuard.handleInteraction(interaction);
@@ -190,6 +240,8 @@ async function shutdown(signal, code = 0) {
 	clearInterval(cleanupTimer);
 	try { sigameMonitor.stop(); } catch { /* ignore */ }
 	try { gatherTracker.stop(); } catch { /* ignore */ }
+	try { backupGuard.stop(); } catch { /* ignore */ }
+	try { backupManager.stop(); } catch { /* ignore */ }
 	try { controlServer?.close(); } catch { /* ignore */ }
 	try { await client.destroy(); } catch { /* ignore */ }
 	try { await restAgent?.close?.(); } catch { /* ignore */ }
@@ -209,8 +261,12 @@ const controlServer = startControlApi({
 	getGuild: getTargetGuild,
 	getInviteStats: () => inviteHandler.getCacheStats(),
 	getSigameMonitor: () => sigameMonitor,
+	getBackupManager: () => backupManager,
+	getBackupGuard: () => backupGuard,
 	onConfigSaved: () => {
 		sigameMonitor.start();
+		backupManager.start();
+		backupGuard.start();
 	},
 	onRestartRequest: () => shutdown('ADMIN_RESTART', 0),
 });

@@ -8,6 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { local as localD1 } from '../../scripts/deploy/options.js';
 import { buildIndexAuto } from '../twitch/index.js';
 import { createHlsScanner, HLS_PLAN_KEY, scanHlsVideo } from '../video/hls.js';
+import { syncVideoOcrHints } from '../video/hints.js';
 import { details, markdown, writeSummary } from '../video/report.js';
 import {
 	aliveExtVideos, confirmedTwitchLogins, ensureExtSchema, extChannelYieldStats,
@@ -67,6 +68,7 @@ export function options(argv = process.argv.slice(2)) {
 		discoverOnly: !!a.discover,
 		aliveOnly: !!a.alive,
 		backfill,
+		wave: a.wave !== undefined ? Math.max(1, Math.trunc(Number(a.wave) || 1)) : 1,
 		loop,
 		pause: a.pause !== undefined ? Math.max(1, Number(a.pause)) : 60,
 		days: a.days !== undefined ? Number(a.days) : ((backfill || loop) ? 0 : 30),
@@ -119,13 +121,13 @@ export async function run(o = options()) {
 	const d1Note = useD1 ? (localD1 ? 'локальная D1 (.wrangler)' : 'боевая D1') : 'dry-run';
 
 	try {
-		for (let wave = 1; !stopRequested; wave++) {
+		for (let wave = o.wave; !stopRequested; wave++) {
 			const started = Date.now();
 			let fatalStop = false;
 			let coolPause = false;
 			let results = [];
 			try {
-				if (loopMode) {
+				if (loopMode || wave > 1) {
 					console.log(`\n══════ Rutube волна #${wave} (${new Date(started).toLocaleTimeString('ru-RU')}) ══════`);
 				}
 
@@ -150,11 +152,11 @@ export async function run(o = options()) {
 
 					const lastBridge = await getKvTime('rutube_bridge_at');
 					const bridgeDue = !o.videos && !o.noBridge && (
-						(wave === 1 && (o.syncChannels || channels.length === 0 || started - lastBridge >= WEEK_MS))
-						|| (wave > 1 && started - lastBridge >= 864e5)
+						(wave === o.wave && (o.syncChannels || channels.length === 0 || started - lastBridge >= WEEK_MS))
+						|| (wave > o.wave && started - lastBridge >= 864e5)
 					);
 					if (bridgeDue) {
-						bridge = await syncTwitchBridge(channels, { force: wave === 1 && o.syncChannels });
+						bridge = await syncTwitchBridge(channels, { force: wave === o.wave && o.syncChannels });
 						if (!bridge.error) {
 							await setKvTime('rutube_bridge_at', started);
 							if (bridge.added > 0) channels = await knownExtChannels(PLATFORM);
@@ -308,6 +310,7 @@ export async function run(o = options()) {
 								planKey: res.planKey,
 								error: res.error,
 							}]);
+							await syncVideoOcrHints(v.vodId, PLATFORM, res).catch(() => {});
 							processedTgIds.add(v.id);
 							consecutiveD1Errors = 0;
 						} catch (d1Err) {
@@ -339,6 +342,32 @@ export async function run(o = options()) {
 					stoppedReason,
 				}));
 				if (o.out) fs.writeFileSync(o.out, JSON.stringify(results.map(details), null, '\t'));
+				if (useD1 && !o.videos) {
+					const processed = results.length;
+					const errors = results.filter(r => r.res?.status === 'error').length;
+					const nonErrorProcessed = processed - errors;
+					const foundPacks = results.reduce((sum, r) => sum + (r.res?.packs?.length || 0), 0);
+					const remaining = Math.max(0, items.length - processed);
+					const maxWave = discovery?.maxWave || 4;
+					const hasMore = remaining > 0 || wave < maxWave || nonErrorProcessed > 0;
+					await setKvJson('gh_run_result_rutube', {
+						runId: process.env.GITHUB_RUN_ID ? String(process.env.GITHUB_RUN_ID) : null,
+						finishedAt: Date.now(),
+						wave,
+						maxWave,
+						backfill: Boolean(o.backfill || loopMode),
+						todoTotal: items.length,
+						processed,
+						nonErrorProcessed,
+						remaining,
+						foundPacks,
+						errors,
+						channelsTotal: discovery?.channelsTotal || 0,
+						channelsChecked: discovery?.stats?.channelsChecked || 0,
+						hasMore,
+						stoppedReason,
+					}).catch(() => {});
+				}
 			} catch (waveErr) {
 				appendErrorLog(`сбой волны #${wave}: ${waveErr?.stack || waveErr?.message || waveErr}`);
 				if (!loopMode) throw waveErr;

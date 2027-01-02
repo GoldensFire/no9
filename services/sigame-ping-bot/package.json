@@ -6,7 +6,7 @@
   "description": "Discord-бот контроля пингов ролей и приглашений для сервера SIGame",
   "scripts": {
     "start": "node --no-warnings src/index.js",
-    "test": "node --no-warnings --test test/acceptance.test.js"
+    "test": "node --no-warnings --test test/acceptance.test.js test/backup.test.js"
   },
   "engines": {
     "node": ">=22"

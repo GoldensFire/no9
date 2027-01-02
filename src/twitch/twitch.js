@@ -201,42 +201,86 @@ export async function categoryVideos() {
 	return out;
 }
 
-/** Записи каналов: до 40 архивов + до 10 хайлайтов и загрузок ≥ 10 мин на канал, пачками по 8. */
-export async function channelVideos(logins) {
+/**
+ * Записи каналов: до 40 архивов + до 10 хайлайтов и загрузок ≥ 10 мин на канал, пачками по 8.
+ * При deep = true добирает до 100 вечных HIGHLIGHT и UPLOAD на канал с пагинацией по курсору.
+ */
+export async function channelVideos(logins, { deep = false } = {}) {
+	const extraLimit = deep ? 50 : 10;
+	const pageFields = deep ? 'cursor ' : '';
+	const pageInfo = deep ? ' pageInfo{ hasNextPage }' : '';
 	const res = await gqlBatch(logins.map(l => ({
 		query: `query($l:String!){ user(login:$l){ login
 			videos(first:40, type:ARCHIVE, sort:TIME){ edges{ node{ ${VIDEO} } } }
-			highlights: videos(first:10, type:HIGHLIGHT, sort:TIME){ edges{ node{ ${VIDEO} } } }
-			uploads: videos(first:10, type:UPLOAD, sort:TIME){ edges{ node{ ${VIDEO} } } }
+			highlights: videos(first:${extraLimit}, type:HIGHLIGHT, sort:TIME){ edges{ ${pageFields}node{ ${VIDEO} } }${pageInfo} }
+			uploads: videos(first:${extraLimit}, type:UPLOAD, sort:TIME){ edges{ ${pageFields}node{ ${VIDEO} } }${pageInfo} }
 		} }`,
 		variables: { l: l },
 	})), { chunkSize: 8 });
 	const out = [];
+	const seenIds = new Set();
+	const nextRequests = [];
+
+	const pushEdges = edges => {
+		for (const e of edges || []) {
+			const item = videoOf(e.node);
+			if (isAcceptedVideo(item) && !seenIds.has(item.id)) {
+				seenIds.add(item.id);
+				out.push(item);
+			}
+		}
+	};
+
 	for (const d of res) {
 		const u = d?.user;
 		if (!u) continue;
-		for (const edges of [u.videos?.edges, u.highlights?.edges, u.uploads?.edges]) {
-			for (const e of edges || []) {
-				const item = videoOf(e.node);
-				if (isAcceptedVideo(item)) out.push(item);
+		pushEdges(u.videos?.edges);
+		pushEdges(u.highlights?.edges);
+		pushEdges(u.uploads?.edges);
+		if (deep && u.login) {
+			if (u.highlights?.pageInfo?.hasNextPage && u.highlights.edges?.length) {
+				const cursor = u.highlights.edges.at(-1)?.cursor;
+				if (cursor) nextRequests.push({ login: u.login, type: 'HIGHLIGHT', cursor });
+			}
+			if (u.uploads?.pageInfo?.hasNextPage && u.uploads.edges?.length) {
+				const cursor = u.uploads.edges.at(-1)?.cursor;
+				if (cursor) nextRequests.push({ login: u.login, type: 'UPLOAD', cursor });
 			}
 		}
+	}
+
+	if (nextRequests.length) {
+		const page2 = await gqlBatch(nextRequests.map(req => ({
+			query: `query($l:String!, $a:Cursor){ user(login:$l){ videos(first:50, after:$a, type:${req.type}, sort:TIME){ edges{ node{ ${VIDEO} } } } } }`,
+			variables: { l: req.login, a: req.cursor },
+		})), { chunkSize: 8 });
+		for (const d of page2) pushEdges(d?.user?.videos?.edges);
 	}
 	return out;
 }
 
-/** Клипы категории SIGame за последнюю неделю: 1 GQL-запрос для добора пропущенных каналов и VOD. */
-export async function categoryClips(period = 'LAST_WEEK') {
-	const d = await gql(`query($p:ClipsPeriod!){ game(name:"SIGame"){ clips(first:100, criteria:{period:$p}){
-		edges{ node{ broadcaster{ login } video{ id } } }
-	} } }`, { p: period });
+/** Клипы категории SIGame: 1–N страниц GQL для добора пропущенных каналов и вечных VOD. */
+export async function categoryClips(period = 'LAST_WEEK', { maxPages = 1 } = {}) {
 	const channels = new Set();
 	const videoIds = new Set();
-	for (const e of d?.game?.clips?.edges || []) {
-		const login = e?.node?.broadcaster?.login;
-		if (login) channels.add(String(login).toLowerCase());
-		const vid = e?.node?.video?.id;
-		if (vid) videoIds.add(String(vid));
+	let after = null;
+	const pages = Math.max(1, Math.min(6, Number(maxPages) || 1));
+
+	for (let page = 0; page < pages; page++) {
+		const d = await gql(`query($p:ClipsPeriod!, $a:Cursor){ game(name:"SIGame"){ clips(first:100, after:$a, criteria:{period:$p}){
+			edges{ cursor node{ broadcaster{ login } video{ id } } } pageInfo{ hasNextPage }
+		} } }`, { p: period, a: after });
+		const box = d?.game?.clips;
+		const edges = box?.edges || [];
+		for (const e of edges) {
+			const login = e?.node?.broadcaster?.login;
+			if (login) channels.add(String(login).toLowerCase());
+			const vid = e?.node?.video?.id;
+			if (vid) videoIds.add(String(vid));
+		}
+		if (!box?.pageInfo?.hasNextPage || !edges.length) break;
+		after = edges.at(-1)?.cursor || null;
+		if (!after) break;
 	}
 	return { channels: [...channels], videoIds: [...videoIds] };
 }

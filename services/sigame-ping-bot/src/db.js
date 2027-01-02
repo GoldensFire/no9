@@ -122,6 +122,89 @@ CREATE TABLE IF NOT EXISTS gather_events (
 
 CREATE INDEX IF NOT EXISTS idx_gather_events_ts ON gather_events (ts DESC);
 CREATE INDEX IF NOT EXISTS idx_gather_events_user ON gather_events (user_id, event_type, ts DESC);
+
+CREATE TABLE IF NOT EXISTS server_backups (
+	id TEXT PRIMARY KEY,
+	guild_id TEXT NOT NULL,
+	guild_name TEXT NOT NULL DEFAULT '',
+	kind TEXT NOT NULL DEFAULT 'manual',
+	label TEXT NOT NULL DEFAULT '',
+	pinned INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	verified_at INTEGER NOT NULL,
+	created_by TEXT NOT NULL DEFAULT '',
+	schema_version INTEGER NOT NULL DEFAULT 1,
+	structure_hash TEXT NOT NULL DEFAULT '',
+	manifest_file TEXT NOT NULL,
+	manifest_bytes INTEGER NOT NULL DEFAULT 0,
+	blobs_bytes INTEGER NOT NULL DEFAULT 0,
+	summary_json TEXT NOT NULL DEFAULT '{}',
+	blob_hashes_json TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE INDEX IF NOT EXISTS idx_server_backups_guild_ts
+	ON server_backups (guild_id, created_at DESC);
+
+CREATE TABLE IF NOT EXISTS backup_jobs (
+	id TEXT PRIMARY KEY,
+	type TEXT NOT NULL,
+	backup_id TEXT,
+	guild_id TEXT NOT NULL,
+	status TEXT NOT NULL DEFAULT 'running',
+	started_at INTEGER NOT NULL,
+	finished_at INTEGER,
+	started_by TEXT NOT NULL DEFAULT '',
+	stage TEXT NOT NULL DEFAULT '',
+	done_steps INTEGER NOT NULL DEFAULT 0,
+	total_steps INTEGER NOT NULL DEFAULT 0,
+	options_json TEXT NOT NULL DEFAULT '{}',
+	result_json TEXT NOT NULL DEFAULT '{}',
+	error TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_backup_jobs_ts ON backup_jobs (started_at DESC);
+
+CREATE TABLE IF NOT EXISTS backup_guard_events (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	ts INTEGER NOT NULL,
+	guild_id TEXT NOT NULL,
+	event_type TEXT NOT NULL,
+	executor_id TEXT NOT NULL DEFAULT '',
+	executor_tag TEXT NOT NULL DEFAULT '',
+	action_taken TEXT NOT NULL DEFAULT '',
+	detail TEXT NOT NULL DEFAULT ''
+);
+
+CREATE INDEX IF NOT EXISTS idx_backup_guard_events_ts ON backup_guard_events (ts DESC);
+
+CREATE TABLE IF NOT EXISTS channel_archive_state (
+	channel_id TEXT PRIMARY KEY,
+	guild_id TEXT NOT NULL,
+	channel_name TEXT NOT NULL DEFAULT '',
+	channel_type INTEGER NOT NULL DEFAULT 0,
+	last_message_id TEXT NOT NULL DEFAULT '',
+	last_synced_at INTEGER NOT NULL DEFAULT 0,
+	message_count INTEGER NOT NULL DEFAULT 0
+);
+
+CREATE TABLE IF NOT EXISTS archived_messages (
+	message_id TEXT PRIMARY KEY,
+	guild_id TEXT NOT NULL,
+	channel_id TEXT NOT NULL,
+	thread_id TEXT NOT NULL DEFAULT '',
+	thread_name TEXT NOT NULL DEFAULT '',
+	author_id TEXT NOT NULL DEFAULT '',
+	author_name TEXT NOT NULL DEFAULT '',
+	author_bot INTEGER NOT NULL DEFAULT 0,
+	created_at INTEGER NOT NULL,
+	edited_at INTEGER,
+	pinned INTEGER NOT NULL DEFAULT 0,
+	content TEXT NOT NULL DEFAULT '',
+	embeds_json TEXT NOT NULL DEFAULT '[]',
+	attachments_json TEXT NOT NULL DEFAULT '[]'
+);
+
+CREATE INDEX IF NOT EXISTS idx_archived_messages_ch_ts ON archived_messages (channel_id, created_at ASC);
 `;
 
 export function openBotDb(dbPath) {
@@ -194,6 +277,8 @@ export function openBotDb(dbPath) {
 		pruneVipLogs: db.prepare('DELETE FROM vip_ping_logs WHERE ts < ?'),
 		pruneGatherEvents: db.prepare('DELETE FROM gather_events WHERE ts < ?'),
 		pruneActiveGathers: db.prepare('DELETE FROM active_gathers WHERE created_at < ?'),
+		pruneBackupJobs: db.prepare("DELETE FROM backup_jobs WHERE started_at < ? AND status != 'running'"),
+		pruneGuardEvents: db.prepare('DELETE FROM backup_guard_events WHERE ts < ?'),
 	};
 
 	function getActiveCooldown(scope, scopeId, roleId, now = Date.now()) {
@@ -709,15 +794,453 @@ export function openBotDb(dbPath) {
 		};
 	}
 
+	// --- Резервные копии Discord-сервера и фоновые задачи ---
+
+	function parseBackupRow(row) {
+		if (!row) return null;
+		let summary = {};
+		let blobHashes = [];
+		try { summary = JSON.parse(row.summary_json || '{}'); } catch { summary = {}; }
+		try { blobHashes = JSON.parse(row.blob_hashes_json || '[]'); } catch { blobHashes = []; }
+		return {
+			id: row.id,
+			guildId: row.guild_id,
+			guildName: row.guild_name,
+			kind: row.kind,
+			label: row.label,
+			pinned: Boolean(row.pinned),
+			createdAt: Number(row.created_at),
+			verifiedAt: Number(row.verified_at),
+			createdBy: row.created_by,
+			schemaVersion: Number(row.schema_version || 1),
+			structureHash: row.structure_hash,
+			manifestFile: row.manifest_file,
+			manifestBytes: Number(row.manifest_bytes || 0),
+			blobsBytes: Number(row.blobs_bytes || 0),
+			summary,
+			blobHashes: Array.isArray(blobHashes) ? blobHashes : [],
+		};
+	}
+
+	function parseBackupJobRow(row) {
+		if (!row) return null;
+		let options = {};
+		let result = {};
+		try { options = JSON.parse(row.options_json || '{}'); } catch { options = {}; }
+		try { result = JSON.parse(row.result_json || '{}'); } catch { result = {}; }
+		return {
+			id: row.id,
+			type: row.type,
+			backupId: row.backup_id || null,
+			guildId: row.guild_id,
+			status: row.status,
+			startedAt: Number(row.started_at),
+			finishedAt: row.finished_at !== null && row.finished_at !== undefined ? Number(row.finished_at) : null,
+			startedBy: row.started_by,
+			stage: row.stage,
+			doneSteps: Number(row.done_steps || 0),
+			totalSteps: Number(row.total_steps || 0),
+			options,
+			result,
+			error: row.error || '',
+		};
+	}
+
+	function upsertServerBackup(b) {
+		const now = Date.now();
+		db.prepare(`
+			INSERT INTO server_backups (
+				id, guild_id, guild_name, kind, label, pinned,
+				created_at, verified_at, created_by, schema_version,
+				structure_hash, manifest_file, manifest_bytes, blobs_bytes,
+				summary_json, blob_hashes_json
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(id) DO UPDATE SET
+				guild_name = excluded.guild_name,
+				kind = excluded.kind,
+				label = excluded.label,
+				pinned = excluded.pinned,
+				verified_at = excluded.verified_at,
+				structure_hash = excluded.structure_hash,
+				manifest_file = excluded.manifest_file,
+				manifest_bytes = excluded.manifest_bytes,
+				blobs_bytes = excluded.blobs_bytes,
+				summary_json = excluded.summary_json,
+				blob_hashes_json = excluded.blob_hashes_json
+		`).run(
+			String(b.id),
+			String(b.guildId ?? ''),
+			String(b.guildName ?? ''),
+			String(b.kind ?? 'manual'),
+			String(b.label ?? '').slice(0, 120),
+			b.pinned ? 1 : 0,
+			Math.trunc(Number(b.createdAt ?? now)),
+			Math.trunc(Number(b.verifiedAt ?? b.createdAt ?? now)),
+			String(b.createdBy ?? ''),
+			Math.trunc(Number(b.schemaVersion ?? 1)),
+			String(b.structureHash ?? ''),
+			String(b.manifestFile ?? ''),
+			Math.trunc(Number(b.manifestBytes ?? 0)),
+			Math.trunc(Number(b.blobsBytes ?? 0)),
+			JSON.stringify(b.summary ?? {}),
+			JSON.stringify(Array.isArray(b.blobHashes) ? b.blobHashes : []),
+		);
+		return getServerBackup(b.id);
+	}
+
+	function getServerBackup(id) {
+		const row = db.prepare('SELECT * FROM server_backups WHERE id = ?').get(String(id ?? ''));
+		return parseBackupRow(row);
+	}
+
+	function listServerBackups({ guildId = '', limit = 100, offset = 0 } = {}) {
+		const lim = Math.max(1, Math.min(500, Math.trunc(Number(limit) || 100)));
+		const off = Math.max(0, Math.trunc(Number(offset) || 0));
+		if (guildId) {
+			return db.prepare(`
+				SELECT * FROM server_backups WHERE guild_id = ?
+				ORDER BY created_at DESC LIMIT ? OFFSET ?
+			`).all(String(guildId), lim, off).map(parseBackupRow);
+		}
+		return db.prepare(`
+			SELECT * FROM server_backups
+			ORDER BY created_at DESC LIMIT ? OFFSET ?
+		`).all(lim, off).map(parseBackupRow);
+	}
+
+	function updateServerBackup(id, patch = {}) {
+		const cur = getServerBackup(id);
+		if (!cur) return null;
+		const nextLabel = patch.label !== undefined ? String(patch.label ?? '').trim().slice(0, 120) : cur.label;
+		const nextPinned = patch.pinned !== undefined ? (patch.pinned ? 1 : 0) : (cur.pinned ? 1 : 0);
+		const nextVerified = patch.verifiedAt !== undefined ? Math.trunc(Number(patch.verifiedAt)) : cur.verifiedAt;
+		db.prepare(`
+			UPDATE server_backups SET label = ?, pinned = ?, verified_at = ? WHERE id = ?
+		`).run(nextLabel, nextPinned, nextVerified, String(id));
+		return getServerBackup(id);
+	}
+
+	function deleteServerBackup(id) {
+		const res = db.prepare('DELETE FROM server_backups WHERE id = ?').run(String(id ?? ''));
+		return Number(res.changes ?? 0) > 0;
+	}
+
+	function listAllBackupBlobHashes() {
+		const rows = db.prepare('SELECT blob_hashes_json FROM server_backups').all();
+		const set = new Set();
+		for (const r of rows) {
+			try {
+				const arr = JSON.parse(r.blob_hashes_json || '[]');
+				if (Array.isArray(arr)) {
+					for (const h of arr) {
+						if (typeof h === 'string' && h) set.add(h);
+					}
+				}
+			} catch { /* ignore */ }
+		}
+		return set;
+	}
+
+	function insertBackupJob(job) {
+		db.prepare(`
+			INSERT INTO backup_jobs (
+				id, type, backup_id, guild_id, status, started_at, finished_at,
+				started_by, stage, done_steps, total_steps, options_json, result_json, error
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+		`).run(
+			String(job.id),
+			String(job.type ?? 'create'),
+			job.backupId ? String(job.backupId) : null,
+			String(job.guildId ?? ''),
+			String(job.status ?? 'running'),
+			Math.trunc(Number(job.startedAt ?? Date.now())),
+			job.finishedAt ? Math.trunc(Number(job.finishedAt)) : null,
+			String(job.startedBy ?? ''),
+			String(job.stage ?? ''),
+			Math.trunc(Number(job.doneSteps ?? 0)),
+			Math.trunc(Number(job.totalSteps ?? 0)),
+			JSON.stringify(job.options ?? {}),
+			JSON.stringify(job.result ?? {}),
+			String(job.error ?? ''),
+		);
+		return getBackupJob(job.id);
+	}
+
+	function updateBackupJob(id, patch = {}) {
+		const cur = getBackupJob(id);
+		if (!cur) return null;
+		db.prepare(`
+			UPDATE backup_jobs
+			SET backup_id = ?, status = ?, finished_at = ?, stage = ?,
+			    done_steps = ?, total_steps = ?, result_json = ?, error = ?
+			WHERE id = ?
+		`).run(
+			patch.backupId !== undefined ? (patch.backupId ? String(patch.backupId) : null) : cur.backupId,
+			patch.status !== undefined ? String(patch.status) : cur.status,
+			patch.finishedAt !== undefined ? (patch.finishedAt ? Math.trunc(Number(patch.finishedAt)) : null) : cur.finishedAt,
+			patch.stage !== undefined ? String(patch.stage) : cur.stage,
+			patch.doneSteps !== undefined ? Math.trunc(Number(patch.doneSteps)) : cur.doneSteps,
+			patch.totalSteps !== undefined ? Math.trunc(Number(patch.totalSteps)) : cur.totalSteps,
+			patch.result !== undefined ? JSON.stringify(patch.result ?? {}) : JSON.stringify(cur.result ?? {}),
+			patch.error !== undefined ? String(patch.error ?? '') : cur.error,
+			String(id),
+		);
+		return getBackupJob(id);
+	}
+
+	function getBackupJob(id) {
+		const row = db.prepare('SELECT * FROM backup_jobs WHERE id = ?').get(String(id ?? ''));
+		return parseBackupJobRow(row);
+	}
+
+	function listBackupJobs({ limit = 25 } = {}) {
+		const lim = Math.max(1, Math.min(100, Math.trunc(Number(limit) || 25)));
+		return db.prepare('SELECT * FROM backup_jobs ORDER BY started_at DESC LIMIT ?').all(lim).map(parseBackupJobRow);
+	}
+
+	function markRunningJobsInterrupted(now = Date.now()) {
+		db.prepare(`
+			UPDATE backup_jobs
+			SET status = 'failed', finished_at = ?, error = 'Прервано перезапуском бота'
+			WHERE status = 'running'
+		`).run(Math.trunc(Number(now)));
+	}
+
+	// --- Живой щит (Этап 3: дрифт-отчёты и Anti-Nuke) ---
+
+	function logBackupGuardEvent({
+		ts = Date.now(),
+		guildId = '',
+		eventType = '',
+		executorId = '',
+		executorTag = '',
+		actionTaken = '',
+		detail = '',
+	}) {
+		const res = db.prepare(`
+			INSERT INTO backup_guard_events (ts, guild_id, event_type, executor_id, executor_tag, action_taken, detail)
+			VALUES (?, ?, ?, ?, ?, ?, ?)
+		`).run(
+			Math.trunc(Number(ts)),
+			String(guildId ?? ''),
+			String(eventType ?? ''),
+			String(executorId ?? ''),
+			String(executorTag ?? '').slice(0, 120),
+			String(actionTaken ?? '').slice(0, 160),
+			String(detail ?? '').slice(0, 1000),
+		);
+		return Number(res.lastInsertRowid ?? 0);
+	}
+
+	function listBackupGuardEvents({ guildId = '', limit = 50, offset = 0 } = {}) {
+		const lim = Math.max(1, Math.min(200, Math.trunc(Number(limit) || 50)));
+		const off = Math.max(0, Math.trunc(Number(offset) || 0));
+		const rows = guildId
+			? db.prepare('SELECT * FROM backup_guard_events WHERE guild_id = ? ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?').all(String(guildId), lim, off)
+			: db.prepare('SELECT * FROM backup_guard_events ORDER BY ts DESC, id DESC LIMIT ? OFFSET ?').all(lim, off);
+		const total = Number(
+			(guildId
+				? db.prepare('SELECT COUNT(*) AS n FROM backup_guard_events WHERE guild_id = ?').get(String(guildId))
+				: db.prepare('SELECT COUNT(*) AS n FROM backup_guard_events').get())?.n ?? 0,
+		);
+		return {
+			total,
+			rows: rows.map(r => ({
+				id: Number(r.id),
+				ts: Number(r.ts),
+				guildId: r.guild_id,
+				eventType: r.event_type,
+				executorId: r.executor_id,
+				executorTag: r.executor_tag,
+				actionTaken: r.action_taken,
+				detail: r.detail,
+			})),
+		};
+	}
+
+	// --- Инкрементальный архив избранных каналов (Этап 4) ---
+
+	function getChannelArchiveState(channelId) {
+		const r = db.prepare('SELECT * FROM channel_archive_state WHERE channel_id = ?').get(String(channelId ?? ''));
+		if (!r) return null;
+		return {
+			channelId: r.channel_id,
+			guildId: r.guild_id,
+			channelName: r.channel_name,
+			channelType: Number(r.channel_type ?? 0),
+			lastMessageId: r.last_message_id || '',
+			lastSyncedAt: Number(r.last_synced_at ?? 0),
+			messageCount: Number(r.message_count ?? 0),
+		};
+	}
+
+	function listChannelArchiveStates({ guildId = '' } = {}) {
+		const rows = guildId
+			? db.prepare('SELECT * FROM channel_archive_state WHERE guild_id = ? ORDER BY last_synced_at DESC, channel_name ASC').all(String(guildId))
+			: db.prepare('SELECT * FROM channel_archive_state ORDER BY last_synced_at DESC, channel_name ASC').all();
+		return rows.map(r => ({
+			channelId: r.channel_id,
+			guildId: r.guild_id,
+			channelName: r.channel_name,
+			channelType: Number(r.channel_type ?? 0),
+			lastMessageId: r.last_message_id || '',
+			lastSyncedAt: Number(r.last_synced_at ?? 0),
+			messageCount: Number(r.message_count ?? 0),
+		}));
+	}
+
+	function upsertArchivedMessages(channelInfo, messages = []) {
+		const channelId = String(channelInfo?.channelId ?? '');
+		if (!channelId) return { inserted: 0, total: 0 };
+
+		const insertStmt = db.prepare(`
+			INSERT INTO archived_messages (
+				message_id, guild_id, channel_id, thread_id, thread_name,
+				author_id, author_name, author_bot, created_at, edited_at,
+				pinned, content, embeds_json, attachments_json
+			) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+			ON CONFLICT(message_id) DO UPDATE SET
+				edited_at = excluded.edited_at,
+				pinned = excluded.pinned,
+				content = excluded.content,
+				embeds_json = excluded.embeds_json,
+				attachments_json = excluded.attachments_json
+		`);
+
+		let inserted = 0;
+		db.exec('BEGIN IMMEDIATE');
+		try {
+			for (const m of messages) {
+				if (!m?.messageId) continue;
+				const exists = db.prepare('SELECT 1 FROM archived_messages WHERE message_id = ?').get(String(m.messageId));
+				insertStmt.run(
+					String(m.messageId),
+					String(channelInfo.guildId ?? m.guildId ?? ''),
+					channelId,
+					String(m.threadId ?? ''),
+					String(m.threadName ?? '').slice(0, 150),
+					String(m.authorId ?? ''),
+					String(m.authorName ?? '').slice(0, 120),
+					m.authorBot ? 1 : 0,
+					Math.trunc(Number(m.createdAt ?? Date.now())),
+					m.editedAt ? Math.trunc(Number(m.editedAt)) : null,
+					m.pinned ? 1 : 0,
+					String(m.content ?? ''),
+					JSON.stringify(Array.isArray(m.embeds) ? m.embeds : []),
+					JSON.stringify(Array.isArray(m.attachments) ? m.attachments : []),
+				);
+				if (!exists) inserted += 1;
+			}
+
+			const total = Number(
+				db.prepare('SELECT COUNT(*) AS n FROM archived_messages WHERE channel_id = ?').get(channelId)?.n ?? 0,
+			);
+			const prev = getChannelArchiveState(channelId);
+			let lastMsgId = String(channelInfo.lastMessageId || prev?.lastMessageId || '');
+			for (const m of messages) {
+				if (m?.messageId && !m.threadId) {
+					try {
+						if (!lastMsgId || BigInt(m.messageId) > BigInt(lastMsgId)) {
+							lastMsgId = String(m.messageId);
+						}
+					} catch {
+						lastMsgId = String(m.messageId);
+					}
+				}
+			}
+
+			db.prepare(`
+				INSERT INTO channel_archive_state (
+					channel_id, guild_id, channel_name, channel_type,
+					last_message_id, last_synced_at, message_count
+				) VALUES (?, ?, ?, ?, ?, ?, ?)
+				ON CONFLICT(channel_id) DO UPDATE SET
+					guild_id = excluded.guild_id,
+					channel_name = excluded.channel_name,
+					channel_type = excluded.channel_type,
+					last_message_id = excluded.last_message_id,
+					last_synced_at = excluded.last_synced_at,
+					message_count = excluded.message_count
+			`).run(
+				channelId,
+				String(channelInfo.guildId ?? prev?.guildId ?? ''),
+				String(channelInfo.channelName ?? prev?.channelName ?? '').slice(0, 120),
+				Math.trunc(Number(channelInfo.channelType ?? prev?.channelType ?? 0)),
+				lastMsgId,
+				Math.trunc(Number(channelInfo.syncedAt ?? Date.now())),
+				total,
+			);
+
+			db.exec('COMMIT');
+			return { inserted, total, lastMessageId: lastMsgId };
+		} catch (err) {
+			db.exec('ROLLBACK');
+			throw err;
+		}
+	}
+
+	function listArchivedMessages(channelId, { limit = 5000, offset = 0 } = {}) {
+		const lim = Math.max(1, Math.min(50_000, Math.trunc(Number(limit) || 5000)));
+		const off = Math.max(0, Math.trunc(Number(offset) || 0));
+		const rows = db.prepare(`
+			SELECT * FROM archived_messages
+			WHERE channel_id = ?
+			ORDER BY created_at ASC, message_id ASC
+			LIMIT ? OFFSET ?
+		`).all(String(channelId ?? ''), lim, off);
+		return rows.map(r => {
+			let embeds = [];
+			let attachments = [];
+			try { embeds = JSON.parse(r.embeds_json || '[]'); } catch { embeds = []; }
+			try { attachments = JSON.parse(r.attachments_json || '[]'); } catch { attachments = []; }
+			return {
+				messageId: r.message_id,
+				guildId: r.guild_id,
+				channelId: r.channel_id,
+				threadId: r.thread_id || '',
+				threadName: r.thread_name || '',
+				authorId: r.author_id || '',
+				authorName: r.author_name || '',
+				authorBot: Boolean(r.author_bot),
+				createdAt: Number(r.created_at),
+				editedAt: r.edited_at ? Number(r.edited_at) : null,
+				pinned: Boolean(r.pinned),
+				content: r.content || '',
+				embeds: Array.isArray(embeds) ? embeds : [],
+				attachments: Array.isArray(attachments) ? attachments : [],
+			};
+		});
+	}
+
+	function deleteChannelArchive(channelId) {
+		const cid = String(channelId ?? '');
+		db.exec('BEGIN IMMEDIATE');
+		try {
+			const msgRes = db.prepare('DELETE FROM archived_messages WHERE channel_id = ?').run(cid);
+			const stRes = db.prepare('DELETE FROM channel_archive_state WHERE channel_id = ?').run(cid);
+			db.exec('COMMIT');
+			return {
+				deletedState: Number(stRes.changes ?? 0) > 0,
+				deletedMessages: Number(msgRes.changes ?? 0),
+			};
+		} catch (err) {
+			db.exec('ROLLBACK');
+			throw err;
+		}
+	}
+
 	function cleanup(now = Date.now()) {
 		const keepLogsSince = now - 30 * 86_400_000;
 		const keepGathersSince = now - 7 * 86_400_000;
+		const keepGuardSince = now - 90 * 86_400_000;
 		stmts.pruneCooldowns.run(now);
 		stmts.prunePingLogs.run(keepLogsSince);
 		stmts.pruneInviteLogs.run(keepLogsSince);
 		stmts.pruneVipLogs.run(keepLogsSince);
 		stmts.pruneGatherEvents.run(keepLogsSince);
 		stmts.pruneActiveGathers.run(keepGathersSince);
+		stmts.pruneBackupJobs.run(keepLogsSince);
+		stmts.pruneGuardEvents.run(keepGuardSince);
 	}
 
 	function close() {
@@ -752,6 +1275,24 @@ export function openBotDb(dbPath) {
 		countGatherEvents,
 		listGatherEvents,
 		getStats24h,
+		upsertServerBackup,
+		getServerBackup,
+		listServerBackups,
+		updateServerBackup,
+		deleteServerBackup,
+		listAllBackupBlobHashes,
+		insertBackupJob,
+		updateBackupJob,
+		getBackupJob,
+		listBackupJobs,
+		markRunningJobsInterrupted,
+		logBackupGuardEvent,
+		listBackupGuardEvents,
+		getChannelArchiveState,
+		listChannelArchiveStates,
+		upsertArchivedMessages,
+		listArchivedMessages,
+		deleteChannelArchive,
 		cleanup,
 		close,
 	};

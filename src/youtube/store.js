@@ -4,6 +4,7 @@
 
 import { askRows } from '../../scripts/deploy/d1.js';
 import { ensureSchema, linkGames, notifyStreamOwners, savePackStreams } from '../twitch/store.js';
+export { confirmedTwitchLogins } from '../video/store.js';
 
 const YT_SCHEMA = [
 	`CREATE TABLE IF NOT EXISTS youtube_videos (
@@ -50,8 +51,30 @@ export async function ensureYoutubeSchema() {
 
 /** Все уже просмотренные YouTube-видео: video_id → строка. */
 export async function knownYoutubeVideos() {
-	const rows = await askRows('SELECT video_id, channel_id, status, plan_key, tries, signs FROM youtube_videos');
+	const rows = await askRows(`SELECT y.video_id, y.channel_id, y.status, y.plan_key, y.tries, y.signs, y.scanned_at,
+		EXISTS(SELECT 1 FROM pack_streams ps WHERE ps.vod_id = 'yt:' || y.video_id) AS has_packs
+		FROM youtube_videos y`);
 	return new Map(rows.map(r => [String(r.video_id), r]));
+}
+
+/**
+ * Подобрать ID старых подтверждённых SIGame YouTube-видео без найденных паков
+ * (например, просканированных до импорта Steam Workshop и усиления verdict.js)
+ * для контрольного или планового рескана с заполнением video_ocr_hints.
+ */
+export async function unmatchedYoutubeVideosBefore({ beforeMs, limit = 100, minSigns = 5 } = {}) {
+	const lim = Math.max(1, Math.min(2000, Math.trunc(Number(limit) || 100)));
+	const cutoff = Number.isFinite(beforeMs) && beforeMs > 0 ? beforeMs : Date.now();
+	const rows = await askRows(`SELECT y.video_id
+		FROM youtube_videos y
+		WHERE y.status = 'done'
+			AND COALESCE(y.signs, 0) >= ${num(minSigns)}
+			AND COALESCE(y.scanned_at, 0) > 0
+			AND COALESCE(y.scanned_at, 0) < ${num(cutoff)}
+			AND NOT EXISTS (SELECT 1 FROM pack_streams ps WHERE ps.vod_id = 'yt:' || y.video_id)
+		ORDER BY COALESCE(y.views, 0) DESC, y.published_at DESC
+		LIMIT ${lim}`);
+	return rows.map(r => String(r.video_id)).filter(Boolean);
 }
 
 /** Все известные YouTube-каналы. */
@@ -78,16 +101,6 @@ export async function channelYieldStats() {
 		scanned: Number(r.scanned || 0),
 		withPacks: Number(r.with_packs || 0),
 	}]));
-}
-
-/** Подтверждённые Twitch-каналы (signs >= 5 или есть в pack_streams) для моста socialMedias. */
-export async function confirmedTwitchLogins() {
-	const rows = await askRows(`SELECT DISTINCT LOWER(channel) AS login FROM twitch_vods
-		WHERE status = 'done' AND (
-			signs >= 5
-			OR vod_id IN (SELECT DISTINCT vod_id FROM pack_streams WHERE vod_id NOT LIKE '%:%')
-		)`);
-	return rows.map(r => String(r.login)).filter(Boolean);
 }
 
 /** Служебная метка времени в twitch_kv (для еженедельных задач: мост и живость). */

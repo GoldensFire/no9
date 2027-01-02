@@ -5,6 +5,7 @@
 // ролики короче 15 мин, гайды по SIQuester, PUBG и STALKER Солянка.
 
 import { isSvoyakShow, SIGAME_TITLE_RE } from '../twitch/plan.js';
+import { hasSigameInMetadata, isSoftSigameTitle } from '../video/soft-filter.js';
 import { VKVIDEO_MIN_LENGTH_S } from './api.js';
 
 // Явные признаки именно компьютерной игры SIGame (перевешивают подозрение на ТВ-передачу)
@@ -28,15 +29,21 @@ const SIGMA_NOISE_RE = /\bsigma\b|сигма/i;
  * Проверить, нужно ли отбросить видео VK Видео до снятия кадров.
  *
  * @param {object} video нормализованный объект из src/vkvideo/api.js
- * @param {{ requireTitleMatch?: boolean }} [opts]
+ * @param {{ requireTitleMatch?: boolean, allowSoftTitle?: boolean, minLength?: number }} [opts]
  * @returns {{ skip: boolean, reason?: string }}
  */
-export function shouldSkipVkVideo(video, { requireTitleMatch = true } = {}) {
+export function shouldSkipVkVideo(video, {
+	requireTitleMatch = true,
+	allowSoftTitle = false,
+	minLength = VKVIDEO_MIN_LENGTH_S,
+} = {}) {
 	if (!video) return { skip: true, reason: 'нет данных видео' };
 	if (video.platform) return { skip: true, reason: `внешняя вставка (${video.platform})` };
 	if (video.isLive) return { skip: true, reason: 'прямой эфир / анонс' };
 	if (video.restricted) return { skip: true, reason: 'закрытое / ограниченное видео' };
-	if (!video.length || video.length < VKVIDEO_MIN_LENGTH_S) return { skip: true, reason: 'короче 15 мин' };
+	if (!video.length || video.length < minLength) {
+		return { skip: true, reason: minLength < VKVIDEO_MIN_LENGTH_S ? 'короче 10 мин' : 'короче 15 мин' };
+	}
 
 	const title = String(video.title || '');
 	const ch = String(video.channelTitle || '').trim();
@@ -56,6 +63,8 @@ export function shouldSkipVkVideo(video, { requireTitleMatch = true } = {}) {
 	if (isSvoyakShow({ title, game: '' })) return { skip: true, reason: 'шоу / геймдев / спам' };
 
 	if (requireTitleMatch && !SIGAME_TITLE_RE.test(title)) {
+		if (hasSigameInMetadata(video)) return { skip: false };
+		if (allowSoftTitle && isSoftSigameTitle(title)) return { skip: false };
 		return { skip: true, reason: 'в названии нет SIGame' };
 	}
 	return { skip: false };

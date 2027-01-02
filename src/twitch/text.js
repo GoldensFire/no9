@@ -17,23 +17,24 @@ export function preText(s) {
 	return String(s ?? '').replace(KEYCAP, ' ').replace(EMOJI, ' ').normalize('NFKC').toLowerCase().replace(/ё/g, 'е');
 }
 
-/** Только буквы и цифры, слова через один пробел. */
+/** Только буквы и цифры (включая украинские і/ї/є/ґ), слова через один пробел. */
 export function norm(s) {
-	return preText(s).replace(/[^0-9a-zа-я]+/g, ' ').replace(/\s+/g, ' ').trim();
+	return preText(s).replace(/[^0-9a-zа-яіїєґ]+/g, ' ').replace(/\s+/g, ' ').trim();
 }
 
-// Латиница, похожая на кириллицу, и цифры 0/3 → кириллица. OCR путает их
-// постоянно («Ha вопрос», «3везды»), а стримеры пишут темы вперемешку.
-const SKELETON = { a: 'а', b: 'в', c: 'с', e: 'е', h: 'н', k: 'к', m: 'м', o: 'о', p: 'р', t: 'т', x: 'х', y: 'у', u: 'и', n: 'п', r: 'г', 3: 'з', 0: 'о' };
+// Латиница, похожая на кириллицу, украинские буквы и цифры 0/3 → общий скелет.
+// OCR путает их постоянно («Ha вопрос», «3везды», а rus+eng читает укр. «і/ї» как «i»),
+// а стримеры пишут темы вперемешку.
+const SKELETON = { a: 'а', b: 'в', c: 'с', e: 'е', h: 'н', k: 'к', m: 'м', o: 'о', p: 'р', t: 'т', x: 'х', y: 'у', u: 'и', n: 'п', r: 'г', 3: 'з', 0: 'о', і: 'i', ї: 'i', є: 'е', ґ: 'г' };
 
 /** «Скелет» уже нормализованной строки. */
 export function skelOf(normalized) {
-	return normalized.replace(/[abcehkmoptxyunr30]/g, ch => SKELETON[ch]);
+	return normalized.replace(/[abcehkmoptxyunr30іїєґ]/g, ch => SKELETON[ch]);
 }
 
 export const skel = s => skelOf(norm(s));
 
-export const hasLetters = w => /[a-zа-я]/.test(w);
+export const hasLetters = w => /[a-zа-яіїєґ]/.test(w);
 
 /**
  * Допуск по Левенштейну от длины скелета. Короткие — только точно:

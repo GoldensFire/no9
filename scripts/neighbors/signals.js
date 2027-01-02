@@ -334,9 +334,10 @@ export function loadEmbeddings(db, packIdSet) {
 }
 
 /**
- * Коллаборативный Co-Play граф по двум источникам (если таблицы присутствуют в БД):
+ * Коллаборативный Co-Play граф по трём источникам (если таблицы присутствуют в БД):
  *   1. played (вес 1.0) + planned (вес 0.6) по пользователям (user_id, pack_key), порог >= 3 юзера;
- *   2. pack_streams по каналам стримеров (channel, pack_key), порог >= 2 канала.
+ *   2. pack_streams по каналам стримеров (channel, pack_key), порог >= 2 канала;
+ *   3. pack_coactions — пары паков, взятых в игру в одной сессии (co_downloads + co_plays >= 2).
  *
  * Возвращает Map<srcId, Map<dstId, coplayScore>> (сигнал до +4.5).
  */
@@ -413,6 +414,7 @@ export function loadCoplayGraph(db, packKeyToId) {
 
 	let userEdges = 0;
 	let streamEdges = 0;
+	let coactionEdges = 0;
 
 	// 1. Пользовательские played + planned (есть только на VPS/D1, где у таблиц есть user_id)
 	try {
@@ -482,7 +484,51 @@ export function loadCoplayGraph(db, packKeyToId) {
 		// ignore
 	}
 
-	return { adj, userEdges, streamEdges };
+	// 3. Совместные взятия паков в одной сессии (pack_coactions, first-party телеметрия)
+	try {
+		const exists = db.prepare(
+			"SELECT 1 FROM sqlite_master WHERE type = 'table' AND name = 'pack_coactions'",
+		).get();
+
+		if (exists) {
+			const rows = db.prepare(`
+				SELECT pack_a, pack_b, (co_downloads + co_plays) AS w
+				FROM pack_coactions
+				WHERE (co_downloads + co_plays) >= 2
+			`).all();
+
+			const validIds = new Set(packKeyToId.values());
+			const deg = new Map();
+			const pairs = [];
+
+			for (const row of rows) {
+				const a = Number(row.pack_a);
+				const b = Number(row.pack_b);
+				const w = Number(row.w) || 0;
+				if (!a || !b || a === b || w < 2) continue;
+				if (validIds.size > 0 && (!validIds.has(a) || !validIds.has(b))) continue;
+				deg.set(a, (deg.get(a) ?? 0) + w);
+				deg.set(b, (deg.get(b) ?? 0) + w);
+				pairs.push([a, b, w]);
+			}
+
+			for (const [a, b, w] of pairs) {
+				const dA = deg.get(a) ?? 1;
+				const dB = deg.get(b) ?? 1;
+				// Косинусная нормализация по суммарным со-скачиваниям пака:
+				// защищает суперпопулярные хиты от доминирования, но ярко усиливает близкие пары.
+				const score = Math.min(2.8, (8.0 * w) / Math.sqrt(dA * dB + 16));
+				if (score >= 0.15) {
+					addPairScore(a, b, Math.round(score * 100) / 100);
+					coactionEdges++;
+				}
+			}
+		}
+	} catch {
+		// В домашней БД таблицы pack_coactions может не быть
+	}
+
+	return { adj, userEdges, streamEdges, coactionEdges };
 }
 
 /**

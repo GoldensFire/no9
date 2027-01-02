@@ -5,6 +5,7 @@
 //   - автоперезаливы-пустышки и гайды по SIQuester.
 
 import { isSvoyakShow, SIGAME_TITLE_RE } from '../twitch/plan.js';
+import { hasSigameInMetadata, isSoftSigameTitle } from '../video/soft-filter.js';
 import { RUTUBE_MIN_LENGTH_S } from './api.js';
 
 const STRICT_SIGAME_RE = /\bsi\s*-?\s*game|(?:си)?си\s*-?\s*(?:г[еэ]йм|гам[еа])|сиш(?:еч)?к[ауеиой]|(?<![а-яё])пак(?:ом|е|у|а|и|ов)?(?![а-яё])|солянк[ауеиой]|twitch|твич|стрим/i;
@@ -26,15 +27,21 @@ const SIGMA_NOISE_RE = /\bsigma\b|сигма/i;
  * Проверить, нужно ли отбросить видео Rutube до снятия кадров.
  *
  * @param {object} video нормализованный объект из src/rutube/api.js
- * @param {{ requireTitleMatch?: boolean }} [opts]
+ * @param {{ requireTitleMatch?: boolean, allowSoftTitle?: boolean, minLength?: number }} [opts]
  * @returns {{ skip: boolean, reason?: string }}
  */
-export function shouldSkipRutubeVideo(video, { requireTitleMatch = true } = {}) {
+export function shouldSkipRutubeVideo(video, {
+	requireTitleMatch = true,
+	allowSoftTitle = false,
+	minLength = RUTUBE_MIN_LENGTH_S,
+} = {}) {
 	if (!video) return { skip: true, reason: 'нет данных видео' };
 	if (video.isDeleted) return { skip: true, reason: 'видео удалено' };
 	if (video.isLive) return { skip: true, reason: 'прямой эфир / анонс' };
 	if (video.restricted) return { skip: true, reason: 'закрытое / 18+ видео' };
-	if (!video.length || video.length < RUTUBE_MIN_LENGTH_S) return { skip: true, reason: 'короче 15 мин' };
+	if (!video.length || video.length < minLength) {
+		return { skip: true, reason: minLength < RUTUBE_MIN_LENGTH_S ? 'короче 10 мин' : 'короче 15 мин' };
+	}
 
 	const title = String(video.title || '');
 	const ch = String(video.channelTitle || '').trim();
@@ -56,6 +63,8 @@ export function shouldSkipRutubeVideo(video, { requireTitleMatch = true } = {}) 
 	if (isSvoyakShow({ title, game: '' })) return { skip: true, reason: 'шоу / геймдев / спам' };
 
 	if (requireTitleMatch && !SIGAME_TITLE_RE.test(title)) {
+		if (hasSigameInMetadata(video)) return { skip: false };
+		if (allowSoftTitle && isSoftSigameTitle(title)) return { skip: false };
 		return { skip: true, reason: 'в названии нет SIGame' };
 	}
 	return { skip: false };

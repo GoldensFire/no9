@@ -27,7 +27,7 @@ import {
 	geminiQuotaSpent, geminiReady, geminiTransportDown,
 	noteGeminiFailure, noteGeminiSuccess, overloadSwitch,
 } from './model.js';
-import { reparse, resummary, retopics, upgrade } from './options.js';
+import { onlyPacks, reparse, resummary, retopics, targeted, upgrade } from './options.js';
 import { drain } from './pipeline.js';
 import { say } from './progress.js';
 import { priorityOrderSql, queueNote, targetSql, weakerModelSql } from './queue.js';
@@ -495,11 +495,17 @@ export async function refreshAnalysis() {
 		...priority.params,
 	];
 
-	say('analyze', `через ${activeModel()}${queueNote()}: паков без разметки или описания ${pending.all(...params).length}`
-		+ `${upgrade ? ' (считая размеченные моделью послабее)' : ''}. `
-		+ `Спрашиваю одним запросом про ${config.analyzeQuestionBatch} вопросов сразу `
-		+ `(это сколько паков придётся — от одного до ${config.analyzePackBatch}). `
-		+ usageLine(activeModel()));
+	const queueCount = pending.all(...params).length;
+
+	if (targeted && queueCount <= 1) {
+		say('analyze', `через ${activeModel()}${queueNote()}: ${usageLine(activeModel())}`);
+	} else {
+		say('analyze', `через ${activeModel()}${queueNote()}: паков без разметки или описания ${queueCount}`
+			+ `${upgrade ? ' (считая размеченные моделью послабее)' : ''}. `
+			+ `Спрашиваю одним запросом про ${config.analyzeQuestionBatch} вопросов сразу `
+			+ `(это сколько паков придётся — от одного до ${config.analyzePackBatch}). `
+			+ usageLine(activeModel()));
+	}
 
 	const tally = { labelled: 0, mixed: 0, repeats: 0 };
 	let described = 0;
@@ -600,9 +606,13 @@ export async function refreshAnalysis() {
 		},
 	});
 
-	say('analyze', `ярлык получили ${tally.labelled} паков, солянок ${tally.mixed}, `
-		+ `с повторами франшиз ${tally.repeats}; описание получили ${described}`
-		+ `${silent ? `, сказать нечего про ${silent}` : ''}`
-		+ `${split ? `. Двумя запросами пришлось спросить про ${split}` : ''}. `
-		+ `${usageLine(activeModel())}; ${tokensLine()}`);
+	if (targeted && onlyPacks.length === 1) {
+		say('analyze', usageLine(activeModel()));
+	} else {
+		say('analyze', `ярлык получили ${tally.labelled} паков, солянок ${tally.mixed}, `
+			+ `с повторами франшиз ${tally.repeats}; описание получили ${described}`
+			+ `${silent ? `, сказать нечего про ${silent}` : ''}`
+			+ `${split ? `. Двумя запросами пришлось спросить про ${split}` : ''}. `
+			+ `${usageLine(activeModel())}; ${tokensLine()}`);
+	}
 }

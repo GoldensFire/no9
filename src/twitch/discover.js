@@ -106,19 +106,30 @@ export async function discover(o) {
 		}
 	}
 
+	// GQL searchFor закрыт Twitch через IntegrityCheckFailed (18.12.2026) — не тратим 14 битых запросов по умолчанию
 	let search = [];
-	try {
-		search = await searchVideos(undefined, { since: o.since });
-		stats.search = search.length;
-	} catch (e) {
-		stats.searchError = e.code === 'IntegrityCheckFailed' ? 'IntegrityCheckFailed' : e.message;
-		stats.errors.push(`поиск VOD: ${e.message}`);
+	if (o.enableSearch || process.env.TWITCH_GQL_SEARCH === '1') {
+		try {
+			search = await searchVideos(undefined, { since: o.since });
+			stats.search = search.length;
+		} catch (e) {
+			stats.searchError = e.code === 'IntegrityCheckFailed' ? 'IntegrityCheckFailed' : e.message;
+			stats.errors.push(`поиск VOD: ${e.message}`);
+		}
 	}
 
+	const isDeep = Boolean(o.deep || (o.wave || 1) >= 2);
 	let clips = { channels: [], videoIds: [] };
 	try {
-		const clipPeriod = (o.wave || 1) >= 2 ? 'LAST_MONTH' : 'LAST_WEEK';
-		clips = await categoryClips(clipPeriod);
+		const recent = await categoryClips(isDeep ? 'LAST_MONTH' : 'LAST_WEEK', { maxPages: isDeep ? 2 : 1 });
+		const chSet = new Set(recent.channels);
+		const vidSet = new Set(recent.videoIds);
+		if (isDeep) {
+			const allTime = await categoryClips('ALL_TIME', { maxPages: 4 });
+			for (const c of allTime.channels) chSet.add(c);
+			for (const id of allTime.videoIds) vidSet.add(id);
+		}
+		clips = { channels: [...chSet], videoIds: [...vidSet] };
 		stats.clips = clips.channels.length;
 	} catch (e) {
 		stats.errors.push(`клипы SIGame: ${e.message}`);
@@ -148,7 +159,7 @@ export async function discover(o) {
 	stats.channels = channels.length;
 
 	try {
-		const list = await channelVideos(channels);
+		const list = await channelVideos(channels, { deep: isDeep });
 		stats.videos = list.length;
 		for (const v of list) {
 			const ch = v.channel.toLowerCase();
@@ -200,25 +211,48 @@ export async function discover(o) {
 		}
 	}
 
-	// Прямая очередь добора error-записей (tries < MAX_TRIES), если не попали через каналы/категорию
+	// Прямая очередь добора:
+	//   1) error-записи (tries < MAX_TRIES);
+	//   2) записи за окно since со статусом done без актуального plan_key (в т.ч. plan_key IS NULL, 0 паков);
+	//   3) прямые ссылки на Twitch VOD из Telegram-моста (extraVodIds).
 	const retryIds = [];
+	const staleDoneRows = [];
 	for (const [id, row] of o.known || []) {
-		if (row.status !== 'error' || Number(row.tries || 0) >= MAX_TRIES) continue;
 		if (seen.has(id)) continue;
-		retryIds.push(id);
+		if (row.status === 'error' && Number(row.tries || 0) < MAX_TRIES) {
+			retryIds.push(id);
+		} else if (
+			!o.rescan
+			&& row.status === 'done'
+			&& Number(row.has_packs || 0) === 0
+			&& !String(row.plan_key || '').startsWith(`${PLAN_VERSION}/`)
+			&& (!row.created_at || Number(row.created_at) >= o.since)
+		) {
+			staleDoneRows.push(row);
+		}
 	}
+	staleDoneRows.sort((a, b) => Number(b.signs || 0) - Number(a.signs || 0) || Number(b.created_at || 0) - Number(a.created_at || 0));
+	const staleIds = staleDoneRows.slice(0, 50).map(r => String(r.vod_id));
+	const tgVodIds = [...new Set((o.extraVodIds || []).map(x => String(x?.id ?? x).trim()).filter(id => /^\d+$/.test(id) && !seen.has(id)))];
+	const directIds = [...new Set([...retryIds.slice(0, 50), ...staleIds, ...tgVodIds.slice(0, 40)])];
+	const tgVodSet = new Set(tgVodIds);
+	const staleIdSet = new Set(staleIds);
 	const goneRetryIds = [];
-	if (retryIds.length) {
-		const batch = retryIds.slice(0, 50);
-		stats.retries = batch.length;
+	if (directIds.length) {
+		stats.retries = directIds.length;
 		try {
-			const full = await videosById(batch);
+			const full = await videosById(directIds);
 			full.forEach((v, i) => {
-				if (v) add([v], 'retry');
-				else goneRetryIds.push(batch[i]);
+				const id = directIds[i];
+				if (v) {
+					const src = tgVodSet.has(id) ? 'telegram' : (staleIdSet.has(id) ? 'rescan-plan' : 'retry');
+					add([v], src);
+				} else if (!tgVodSet.has(id)) {
+					goneRetryIds.push(id);
+				}
 			});
 		} catch (e) {
-			stats.errors.push(`добор ошибок: ${e.message}`);
+			stats.errors.push(`добор ошибок/старых планов: ${e.message}`);
 		}
 	}
 

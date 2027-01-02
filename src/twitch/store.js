@@ -98,22 +98,82 @@ export async function ensureSchema() {
 	}
 }
 
+const RESERVED_TWITCH_PATHS = new Set([
+	'videos', 'directory', 'downloads', 'settings', 'subscriptions', 'inventory',
+	'drops', 'wallet', 'search', 'p', 'u', 'popout', 'embed', 'moderator', 'clip', 'clips', 'jobs', 'turbo',
+]);
+
+/** Извлечь логин канала Twitch из URL (author_texts.twitch или ссылки из Telegram). */
+export function parseTwitchChannelLogin(rawUrl) {
+	if (!rawUrl) return null;
+	let s = String(rawUrl).trim();
+	if (!s) return null;
+	if (!/^https?:\/\//i.test(s)) s = `https://${s}`;
+	let u;
+	try {
+		u = new URL(s);
+	} catch {
+		return null;
+	}
+	const host = u.hostname.toLowerCase().replace(/^(?:www\.|m\.)/, '');
+	if (host !== 'twitch.tv') return null;
+	const seg = u.pathname.split('/').filter(Boolean)[0];
+	if (!seg) return null;
+	const login = seg.toLowerCase();
+	if (RESERVED_TWITCH_PATHS.has(login) || !/^[a-z0-9_]{3,25}$/.test(login)) return null;
+	return login;
+}
+
 /** Все уже известные записи (включая старые вечные HIGHLIGHT): номер → строка. */
 export async function knownVods() {
-	const rows = await askRows('SELECT vod_id, channel, status, plan_key, tries, signs FROM twitch_vods');
+	const rows = await askRows(`SELECT tv.vod_id, tv.channel, tv.created_at, tv.status, tv.plan_key, tv.tries, tv.signs,
+		EXISTS(SELECT 1 FROM pack_streams ps WHERE ps.vod_id = tv.vod_id) AS has_packs
+		FROM twitch_vods tv`);
 	return new Map(rows.map(r => [String(r.vod_id), r]));
 }
 
-/** Каналы, где SIGame действительно находилась (без ложных probe с нулём признаков игры). */
+/** Каналы, где SIGame действительно находилась + привязанные Twitch-каналы сайта (user_twitch, author_texts). */
 export async function knownChannels(since) {
-	const rows = await askRows(`SELECT DISTINCT channel FROM twitch_vods
+	const out = new Set();
+	const rows = await askRows(`SELECT DISTINCT LOWER(channel) AS channel FROM twitch_vods
 		WHERE status = 'done' AND created_at >= ${num(since)}
 			AND (
 				signs >= 5
 				OR vod_id IN (SELECT DISTINCT vod_id FROM pack_streams)
 				OR (signs IS NULL AND COALESCE(plan_key, '') NOT LIKE '%/probe/%')
 			)`);
-	return rows.map(r => String(r.channel));
+	for (const r of rows) {
+		const c = String(r.channel || '').trim().toLowerCase();
+		if (c) out.add(c);
+	}
+	try {
+		const ut = await askRows("SELECT DISTINCT LOWER(login) AS login FROM user_twitch WHERE login IS NOT NULL AND login <> ''");
+		for (const r of ut) {
+			const c = String(r.login || '').trim().toLowerCase();
+			if (c) out.add(c);
+		}
+	} catch { /* таблица опциональна в локальных тестах */ }
+	try {
+		const at = await askRows("SELECT twitch FROM author_texts WHERE twitch IS NOT NULL AND twitch <> ''");
+		for (const r of at) {
+			const c = parseTwitchChannelLogin(r.twitch);
+			if (c) out.add(c);
+		}
+	} catch { /* таблица опциональна */ }
+	return [...out];
+}
+
+/** Добавить каналы Twitch в twitch_seen_channels (например, из Telegram-моста). */
+export async function upsertSeenChannels(logins) {
+	const clean = [...new Set((logins || []).map(l => String(l || '').trim().toLowerCase()).filter(l => /^[a-z0-9_]{3,25}$/.test(l)))];
+	if (!clean.length) return 0;
+	const now = Date.now();
+	for (let i = 0; i < clean.length; i += 50) {
+		const values = clean.slice(i, i + 50).map(l => `(${str(l)}, ${now})`).join(', ');
+		await askRows(`INSERT INTO twitch_seen_channels (channel, seen_at) VALUES ${values}
+			ON CONFLICT (channel) DO UPDATE SET seen_at = MAX(twitch_seen_channels.seen_at, excluded.seen_at)`);
+	}
+	return clean.length;
 }
 
 /** Заголовки подтверждённых SIGame-записей с @упоминаниями со-стримеров. */

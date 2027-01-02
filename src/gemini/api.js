@@ -130,7 +130,7 @@ export function tokensLine(model = activeModel(), apiKey = config.geminiKey) {
 	return `токенов за минуту: ${Math.round(spent / 1000)}К из ${Math.round(limit / 1000)}К`;
 }
 
-const DEFAULT_GEMINI_TIMEOUT_MS = 180_000;
+const DEFAULT_GEMINI_TIMEOUT_MS = 240_000;
 
 async function call(path, options = {}, { apiKey = config.geminiKey, timeoutMs = DEFAULT_GEMINI_TIMEOUT_MS } = {}) {
 	if (!apiKey) {
@@ -174,6 +174,186 @@ async function call(path, options = {}, { apiKey = config.geminiKey, timeoutMs =
 	return JSON.parse(text);
 }
 
+/**
+ * Потоковый вызов `:streamGenerateContent?alt=sse`.
+ *
+ * Зачем вместо обычного `:generateContent`: тяжёлые thinking-модели вроде
+ * gemini-4-hydrogen с поиском Google могут думать дольше 100–120 секунд до
+ * первого байта готового JSON. При обычном запросе прокси/релей на Cloudflare
+ * Workers не видит ни заголовков, ни тела и рубит соединение по таймауту
+ * (HTTP 502: Bad Gateway: HTTP response timeout). Потоковый ответ начинает
+ * приходить сразу и держит соединение живым, а мы собираем итоговый ответ
+ * в тот же формат, отбрасывая промежуточные части мыслей (`part.thought`).
+ */
+async function callStream(path, options = {}, { apiKey = config.geminiKey, timeoutMs = DEFAULT_GEMINI_TIMEOUT_MS } = {}) {
+	if (!apiKey) {
+		throw new GeminiError('нет ключа: положите его в data/gemini-key.txt или в переменную GEMINI_API_KEY', 0, { fatal: true });
+	}
+
+	let response;
+
+	try {
+		response = await fetch(buildGeminiUrl(path), {
+			...options,
+			headers: buildGeminiHeaders(apiKey, {
+				'Content-Type': 'application/json',
+				Accept: 'text/event-stream',
+				...options.headers,
+			}),
+			...(timeoutMs > 0 ? { signal: AbortSignal.timeout(timeoutMs) } : {}),
+		});
+	} catch (error) {
+		if (isTransportError(error)) {
+			error.transport = true;
+			recordTransportFailure(error);
+		}
+		throw error;
+	}
+
+	if (!response.ok) {
+		let text = '';
+		try {
+			text = await response.text();
+		} catch {
+			// ignore
+		}
+		const err = parseGeminiError(response.status, text);
+		if (err.transport) {
+			recordTransportFailure(err);
+		} else {
+			recordTransportSuccess();
+		}
+		throw err;
+	}
+
+	recordTransportSuccess();
+
+	if (!response.body) {
+		return {};
+	}
+
+	const reader = response.body.getReader();
+	const decoder = new TextDecoder('utf-8');
+	let buffer = '';
+	const parts = [];
+	const webSearchQueries = [];
+	const seenQueries = new Set();
+	const urlMetadata = [];
+	const seenUrls = new Set();
+	let finishReason = null;
+	let usageMetadata = null;
+	let promptFeedback = null;
+
+	const ingestChunk = rawJson => {
+		const trimmed = rawJson.trim();
+		if (!trimmed || trimmed === '[DONE]') {
+			return;
+		}
+		let chunk;
+		try {
+			chunk = JSON.parse(trimmed);
+		} catch {
+			return;
+		}
+		if (chunk.usageMetadata) {
+			usageMetadata = chunk.usageMetadata;
+		}
+		if (chunk.promptFeedback) {
+			promptFeedback = chunk.promptFeedback;
+		}
+		const cand = chunk.candidates?.[0];
+		if (!cand) {
+			return;
+		}
+		if (cand.finishReason) {
+			finishReason = cand.finishReason;
+		}
+		for (const part of cand.content?.parts ?? []) {
+			if (part?.thought) {
+				continue;
+			}
+			if (typeof part?.text === 'string' && part.text.length > 0) {
+				parts.push({ text: part.text });
+			}
+		}
+		for (const q of cand.groundingMetadata?.webSearchQueries ?? []) {
+			if (q && !seenQueries.has(q)) {
+				seenQueries.add(q);
+				webSearchQueries.push(q);
+			}
+		}
+		for (const item of cand.urlContextMetadata?.urlMetadata ?? []) {
+			const u = item?.retrievedUrl;
+			if (u && !seenUrls.has(u)) {
+				seenUrls.add(u);
+				urlMetadata.push(item);
+			}
+		}
+	};
+
+	let eventData = [];
+	const flushEvent = () => {
+		if (eventData.length > 0) {
+			ingestChunk(eventData.join('\n'));
+			eventData = [];
+		}
+	};
+
+	try {
+		while (true) {
+			const { value, done } = await reader.read();
+			if (done) {
+				break;
+			}
+			buffer += decoder.decode(value, { stream: true });
+			let nl;
+			while ((nl = buffer.indexOf('\n')) !== -1) {
+				const line = buffer.slice(0, nl).replace(/\r$/, '');
+				buffer = buffer.slice(nl + 1);
+				if (line === '') {
+					flushEvent();
+				} else if (line.startsWith('data:')) {
+					eventData.push(line.slice(5).trimStart());
+				}
+			}
+		}
+		buffer += decoder.decode();
+		if (buffer.trim()) {
+			for (const line of buffer.split(/\r?\n/)) {
+				if (line === '') {
+					flushEvent();
+				} else if (line.startsWith('data:')) {
+					eventData.push(line.slice(5).trimStart());
+				}
+			}
+		}
+		flushEvent();
+	} catch (error) {
+		if (isTransportError(error)) {
+			error.transport = true;
+			recordTransportFailure(error);
+		}
+		throw error;
+	} finally {
+		try {
+			reader.releaseLock();
+		} catch {
+			// ignore
+		}
+	}
+
+	return {
+		candidates: [{
+			content: { parts },
+			...(finishReason ? { finishReason } : {}),
+			...(webSearchQueries.length > 0 ? { groundingMetadata: { webSearchQueries } } : {}),
+			...(urlMetadata.length > 0 ? { urlContextMetadata: { urlMetadata } } : {}),
+		}],
+		...(usageMetadata ? { usageMetadata } : {}),
+		...(promptFeedback ? { promptFeedback } : {}),
+	};
+}
+
 /** Список моделей, доступных ключу. */
 export async function listModels({ apiKey = config.geminiKey } = {}) {
 	const data = await call('models', {}, { apiKey });
@@ -191,7 +371,7 @@ export async function listModels({ apiKey = config.geminiKey } = {}) {
  * `thinkingLevel: 'low'` (экономит токены и время ответа на пачках картинок)
  * или `thinkingLevel: false` (не слать `thinkingConfig`, например для Gemma).
  */
-function thinkingConfig(model = activeModel(), level = 'high') {
+function thinkingConfig(model = activeModel(), level = 'high', { includeThoughts = false } = {}) {
 	if (level === false || level === null || model.startsWith('gemma-')) {
 		return null;
 	}
@@ -199,14 +379,20 @@ function thinkingConfig(model = activeModel(), level = 'high') {
 	const version = Number.parseFloat(/gemini-(\d+(?:\.\d+)?)/.exec(model)?.[1] ?? '0');
 
 	if (version >= 3) {
-		return { thinkingLevel: level === 'none' ? 'minimal' : level };
+		return {
+			thinkingLevel: level === 'none' ? 'minimal' : level,
+			...(includeThoughts && level !== 'none' ? { includeThoughts: true } : {}),
+		};
 	}
 
 	if (level === 'none' || level === 'low') {
 		return { thinkingBudget: 0 };
 	}
 
-	return { thinkingBudget: -1 };
+	return {
+		thinkingBudget: -1,
+		...(includeThoughts ? { includeThoughts: true } : {}),
+	};
 }
 
 // ————— поиск и чтение страниц (для разметки тем) —————
@@ -303,9 +489,12 @@ async function askOnce(prompt, schema, options = {}) {
 		});
 	}
 
+	const useStream = options.stream ?? true;
 	const think = options.withThinking
 		? null
-		: thinkingConfig(model, options.thinkingLevel ?? 'high');
+		: thinkingConfig(model, options.thinkingLevel ?? 'high', {
+			includeThoughts: Boolean(useStream && options.withIncludeThoughts),
+		});
 	const safetySettings = Array.isArray(options.safetySettings)
 		? options.safetySettings
 		: (options.safety === 'none' && !isGemma ? SAFETY_NONE : null);
@@ -343,10 +532,15 @@ async function askOnce(prompt, schema, options = {}) {
 	}
 
 	const started = Date.now();
-	const data = await call(`models/${model}:generateContent`, {
-		method: 'POST',
-		body: payload,
-	}, { apiKey, timeoutMs: options.timeoutMs ?? DEFAULT_GEMINI_TIMEOUT_MS });
+	const data = useStream
+		? await callStream(`models/${model}:streamGenerateContent?alt=sse`, {
+			method: 'POST',
+			body: payload,
+		}, { apiKey, timeoutMs: options.timeoutMs ?? DEFAULT_GEMINI_TIMEOUT_MS })
+		: await call(`models/${model}:generateContent`, {
+			method: 'POST',
+			body: payload,
+		}, { apiKey, timeoutMs: options.timeoutMs ?? DEFAULT_GEMINI_TIMEOUT_MS });
 	const ms = Date.now() - started;
 
 	const usage = data.usageMetadata ?? {};
@@ -367,7 +561,10 @@ async function askOnce(prompt, schema, options = {}) {
 	}
 
 	const candidate = data.candidates?.[0];
-	const text = (candidate?.content?.parts ?? []).map(part => part.text ?? '').join('');
+	const text = (candidate?.content?.parts ?? [])
+		.filter(part => !part?.thought)
+		.map(part => part.text ?? '')
+		.join('');
 
 	if (!text) {
 		if (blocked) {
@@ -390,6 +587,7 @@ async function askOnce(prompt, schema, options = {}) {
 }
 
 let allowThinkingOff = true;
+let allowIncludeThoughts = true;
 
 const MAX_QUOTA_WAIT_MS = 30_000;
 const OVERLOAD_WAIT_MS = 15_000;
@@ -416,6 +614,7 @@ export async function ask(prompt, schema, options = {}) {
 			return await askOnce(prompt, schema, {
 				...options,
 				withThinking: options.thinkingLevel === undefined ? !allowThinkingOff : false,
+				withIncludeThoughts: allowIncludeThoughts,
 			});
 		} catch (error) {
 			lastError = error;
@@ -453,6 +652,12 @@ export async function ask(prompt, schema, options = {}) {
 					attempt--;
 					continue;
 				}
+			}
+
+			if (allowIncludeThoughts && error.status === 400 && /includeThoughts|include_thoughts|thinking/i.test(String(error.message ?? ''))) {
+				allowIncludeThoughts = false;
+				attempt--;
+				continue;
 			}
 
 			if (options.thinkingLevel === undefined && allowThinkingOff && error.status === 400) {

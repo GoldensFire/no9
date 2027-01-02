@@ -103,7 +103,7 @@ import { db } from './db.js';
 import { hasGemini, activeModel, listModels, setAbortCheck } from './gemini/api.js';
 import { discoverModels } from './gemini/discover.js';
 import { usageLine, usageReport } from './models.js';
-import { has, outOfTime, serial } from './indexer/options.js';
+import { has, outOfTime, serial, targeted } from './indexer/options.js';
 import { report, TAGS, Track, track, tracks } from './indexer/progress.js';
 import { beginRun, isChosen, markFinished, selectedSteps } from './indexer/steps.js';
 import { scanVk } from './indexer/vk-scan.js';
@@ -350,7 +350,11 @@ try {
 	closeSteamSession();
 }
 
-printSummary();
+// При точечном запуске (--packs= / --authors=) сводка по всей 20-тысячной базе
+// только засоряет лог — печатаем её только для общих проходов.
+if (!targeted) {
+	printSummary();
+}
 
 // Сорвавшийся шаг не должен выглядеть удачным запуском: по коду выхода ночной
 // обход решает, выкладывать ли собранное наверх (см. scripts/nightly.js).

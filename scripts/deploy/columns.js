@@ -118,6 +118,9 @@ export const COLUMNS = [
 	['contest_pack_scores', 'note', "TEXT NOT NULL DEFAULT ''"],
 	['contest_pack_scores', 'pros', "TEXT NOT NULL DEFAULT ''"],
 	['contest_pack_scores', 'cons', "TEXT NOT NULL DEFAULT ''"],
+	// Разделение ошибок API на 4xx (клиент/сканеры/401/404) и 5xx (серверные сбои)
+	['api_daily_stats', 'errors_4xx', 'INTEGER NOT NULL DEFAULT 0'],
+	['api_daily_stats', 'errors_5xx', 'INTEGER NOT NULL DEFAULT 0'],
 	// Самообслуживание API-ключей: тарифы, карточка проекта, блокировка, метки и трафик (cf/src/library/api-keys.js)
 	['api_access', 'tier', "TEXT NOT NULL DEFAULT 'standard'"],
 	['api_access', 'blocked', 'INTEGER NOT NULL DEFAULT 0'],

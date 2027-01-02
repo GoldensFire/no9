@@ -13,12 +13,13 @@ import { createYoutubeGemini, KeyBlockedError, QuotaExhaustedError } from './gem
 import { AgeRestrictedError, createLocalScanner, LOCAL_PLAN_KEY, LocalBotCheckError, LocalExtractorError, scanYoutubeVideoLocal } from './local.js';
 import { details, markdown, writeSummary } from './report.js';
 import { scanYoutubeVideo } from './scan.js';
+import { syncVideoOcrHints } from '../video/hints.js';
 import { pruneTelegramQueue, readTelegramQueue } from '../video/store.js';
 import {
 	aliveYoutubeVideos, channelYieldStats, confirmedTwitchLogins, ensureYoutubeSchema,
 	getKvJson, getKvTime, knownYoutubeChannels, knownYoutubeVideos, markAliveYoutube,
 	markChannelsChecked, markYoutubeGone, saveYoutubePackStreams, saveYoutubeVideos, setKvJson, setKvTime,
-	upsertYoutubeChannels,
+	unmatchedYoutubeVideosBefore, upsertYoutubeChannels,
 } from './store.js';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..');
@@ -76,12 +77,18 @@ export function options(argv = process.argv.slice(2)) {
 	}
 	const isLocalMode = engine === 'local' || engine === 'hybrid';
 	const loop = !!a.loop;
+	const rescanUnmatched = a['rescan-unmatched'] !== undefined
+		? (a['rescan-unmatched'] === true ? 100 : Math.max(1, Math.trunc(Number(a['rescan-unmatched']) || 100)))
+		: 0;
+	const rescanBeforeMs = a.before ? (Date.parse(String(a.before)) || 0) : Date.parse('2026-12-06T00:00:00Z');
 	return {
 		engine,
 		jobs: a.jobs !== undefined ? Number(a.jobs) : 8,
 		cookies: a.cookies ? String(a.cookies) : null,
 		cookiesFromBrowser: a['cookies-from-browser'] ? String(a['cookies-from-browser']) : null,
 		videos: rawVideos && rawVideos.length ? rawVideos : null,
+		rescanUnmatched,
+		rescanBeforeMs,
 		discoverOnly: !!a.discover,
 		aliveOnly: !!a.alive,
 		backfill: !!a.backfill,
@@ -91,7 +98,7 @@ export function options(argv = process.argv.slice(2)) {
 		syncChannels: !!a['sync-channels'],
 		noBridge: !!a['no-bridge'],
 		days: a.days !== undefined ? Number(a.days) : ((a.backfill || loop) ? 0 : 7),
-		limit: a.limit !== undefined ? Number(a.limit) : ((a.videos || loop) ? Infinity : (a.backfill ? (isLocalMode ? 1000 : 300) : 60)),
+		limit: a.limit !== undefined ? Number(a.limit) : ((a.videos || loop || rescanUnmatched) ? Infinity : (a.backfill ? (isLocalMode ? 1000 : 300) : 60)),
 		minutes: a.minutes !== undefined ? Number(a.minutes) : (loop ? Infinity : (isLocalMode ? 360 : 120)),
 		rescan: !!a.rescan,
 		dry: !!a.dry,
@@ -102,7 +109,7 @@ export function options(argv = process.argv.slice(2)) {
 
 export async function run(o = options()) {
 	const useD1 = !o.dry;
-	const loopMode = o.loop && !o.videos && !o.discoverOnly && !o.aliveOnly;
+	const loopMode = o.loop && !o.videos && !o.rescanUnmatched && !o.discoverOnly && !o.aliveOnly;
 	const deadline = Number.isFinite(o.minutes) ? Date.now() + o.minutes * 60_000 : Infinity;
 
 	let stopRequested = false;
@@ -173,6 +180,7 @@ export async function run(o = options()) {
 			let channels = [];
 			let channelYield = new Map();
 			let tgQueue = [];
+			let tgPlaylists = [];
 			let alive = null;
 			let bridge = null;
 
@@ -188,6 +196,7 @@ export async function run(o = options()) {
 				channels = await knownYoutubeChannels();
 				channelYield = await channelYieldStats();
 				tgQueue = await readTelegramQueue('youtube');
+				tgPlaylists = await readTelegramQueue('youtube_playlists');
 
 				// Мост Twitch → YouTube: на 1-й волне по правилам (неделя / --sync-channels / локальный backfill),
 				// в бесконечном режиме — дополнительно раз в сутки.
@@ -215,6 +224,16 @@ export async function run(o = options()) {
 					if (v) items.push({ video: v, source: 'вручную' });
 					else if (missing.includes(id)) items.push({ video: { id, channelId: '', channelTitle: '', title: '', publishedAt: 0, length: 0 }, gone: true, source: 'вручную' });
 				}
+			} else if (o.rescanUnmatched > 0) {
+				if (!useD1) throw new Error('--rescan-unmatched требует доступ к БД (нельзя с --dry)');
+				const ids = await unmatchedYoutubeVideosBefore({ beforeMs: o.rescanBeforeMs, limit: o.rescanUnmatched });
+				console.log(`рескан до-Steam неопознанных YouTube: выбрано ${ids.length} видео (scanned_at < ${new Date(o.rescanBeforeMs).toISOString().slice(0, 10)})`);
+				const { videos, missing } = await videosById(ids);
+				if (missing.length) await markYoutubeGone(missing);
+				for (const id of ids) {
+					const v = videos.get(id);
+					if (v) items.push({ video: v, source: 'rescan-unmatched' });
+				}
 			} else {
 				discovery = await discover({
 					days: o.days,
@@ -223,6 +242,7 @@ export async function run(o = options()) {
 					channels,
 					channelYield,
 					extraRefs: tgQueue,
+					extraPlaylists: tgPlaylists,
 					rescan: o.rescan,
 					preferInnertubeSearch: o.engine === 'local' || o.engine === 'hybrid',
 					wave,
@@ -240,6 +260,9 @@ export async function run(o = options()) {
 					const prune = new Set(known.keys());
 					for (const id of discovery.prunedExtraIds || []) prune.add(id);
 					await pruneTelegramQueue('youtube', prune);
+				}
+				if (useD1 && tgPlaylists.length) {
+					await pruneTelegramQueue('youtube_playlists', new Set(tgPlaylists.map(p => String(p.id)))).catch(() => {});
 				}
 			}
 
@@ -435,6 +458,7 @@ export async function run(o = options()) {
 							planKey: res.planKey,
 							error: res.error,
 						}]);
+						await syncVideoOcrHints(`yt:${v.id}`, 'youtube', res).catch(() => {});
 						processedTgIds.add(v.id);
 						consecutiveD1Errors = 0;
 					} catch (d1Err) {

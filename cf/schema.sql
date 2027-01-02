@@ -1158,6 +1158,8 @@ CREATE TABLE IF NOT EXISTS api_daily_stats (
 	hits INTEGER NOT NULL DEFAULT 0,
 	cached INTEGER NOT NULL DEFAULT 0,
 	errors INTEGER NOT NULL DEFAULT 0,
+	errors_4xx INTEGER NOT NULL DEFAULT 0,
+	errors_5xx INTEGER NOT NULL DEFAULT 0,
 	bytes INTEGER NOT NULL DEFAULT 0,
 	PRIMARY KEY (day, scope, endpoint, key_id)
 );
@@ -1569,3 +1571,46 @@ CREATE TABLE IF NOT EXISTS contest_badges (
 
 CREATE INDEX IF NOT EXISTS ix_contest_badges_target
 	ON contest_badges (target_type, target_id);
+
+-- ————— жалобы авторов на плагиат их паков —————
+--
+-- Авторизованный автор видит на своей странице вкладку «Плагиаты моих паков»
+-- (где минимум 2 вопроса взяты из одного его пака) и может нажать «Сообщить админу».
+-- Админ получает уведомление, открывает карточку пака и либо банит его (в Steam
+-- или на сайте — жалоба закрывается автоматически со статусом 'banned'), либо
+-- отклоняет с комментарием ('rejected'). Автор получает уведомление об исходе.
+CREATE TABLE IF NOT EXISTS plagiarism_reports (
+	id INTEGER PRIMARY KEY AUTOINCREMENT,
+	pack_id INTEGER NOT NULL,
+	pack_key TEXT NOT NULL,
+	reporter_id INTEGER NOT NULL REFERENCES users (id) ON DELETE CASCADE,
+	donor_ids TEXT NOT NULL DEFAULT '[]',
+	stolen_count INTEGER NOT NULL DEFAULT 0,
+	status TEXT NOT NULL DEFAULT 'open',
+	admin_comment TEXT NOT NULL DEFAULT '',
+	resolved_by INTEGER REFERENCES users (id) ON DELETE SET NULL,
+	created_at INTEGER NOT NULL,
+	resolved_at INTEGER
+);
+
+CREATE INDEX IF NOT EXISTS ix_plag_reports_pack
+	ON plagiarism_reports (pack_key, status, created_at DESC);
+CREATE INDEX IF NOT EXISTS ix_plag_reports_reporter
+	ON plagiarism_reports (reporter_id, pack_key);
+CREATE INDEX IF NOT EXISTS ix_plag_reports_status
+	ON plagiarism_reports (status, created_at DESC);
+
+-- ————— кэш распознанных строк OCR/Gemini неопознанных SIGame-видео —————
+-- Хранит компактный base64(gzip(JSON)) список распознанных строк табло/заголовков
+-- для подтверждённых SIGame-записей без найденного пака (см. src/video/hints.js).
+-- Еженедельный скрипт scripts/rejudge-hints.js за 5–10 с CPU перепроверяет их
+-- против свежего словаря паков без сети, ffmpeg, OCR и Gemini.
+CREATE TABLE IF NOT EXISTS video_ocr_hints (
+	vod_id TEXT PRIMARY KEY,
+	platform TEXT NOT NULL,
+	lines_gz TEXT NOT NULL,
+	updated_at INTEGER NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS ix_video_ocr_hints_plat
+	ON video_ocr_hints (platform, updated_at);

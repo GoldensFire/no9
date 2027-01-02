@@ -79,6 +79,32 @@ export function collectNames(frames) {
 	return out;
 }
 
+/**
+ * Вопросы слабых паков, опознанные по шинглам текста на кадрах:
+ * ключ пака → Map(qId → { first, last, frames, times }).
+ *
+ * @param {Array<{t:number, qMatches?:Array<{qId:number, packKey:string, hits:number}>}>} frames
+ * @returns {Map<string, Map<number, {first:number, last:number, frames:number, times:number[]}>>}
+ */
+export function collectQuestionHits(frames) {
+	const out = new Map();
+	for (const f of frames) {
+		for (const qm of f.qMatches || []) {
+			let byQ = out.get(qm.packKey);
+			if (!byQ) out.set(qm.packKey, byQ = new Map());
+			let entry = byQ.get(qm.qId);
+			if (!entry) {
+				byQ.set(qm.qId, entry = { first: f.t, last: f.t, frames: 0, times: [] });
+			}
+			entry.first = Math.min(entry.first, f.t);
+			entry.last = Math.max(entry.last, f.t);
+			entry.frames++;
+			entry.times.push(f.t);
+		}
+	}
+	return out;
+}
+
 /** Виделась ли тема в структурированном интерфейсе SIGame («Тема, 200» или табло). */
 const isStructuredHit = h => Boolean(h?.kinds?.header || h?.kinds?.board);
 
@@ -86,12 +112,38 @@ const isStructuredHit = h => Boolean(h?.kinds?.header || h?.kinds?.board);
 const isDistinctiveHit = h => Boolean(h.th.distinctive || (h.th.structDistinctive && isStructuredHit(h)));
 
 /**
+ * Самое плотное 2-часовое окно (7200 с) среди совпавших вопросов слабого пака:
+ * защищает от случайных одиночных совпадений, разбросанных по 10-часовому стриму.
+ */
+function bestQuestionWindow(byQ, maxSpanS = 7200) {
+	const qs = [...byQ.values()].sort((a, b) => a.first - b.first);
+	if (!qs.length) return { count: 0, first: 0, last: 0 };
+	let best = { count: 0, first: qs[0].first, last: qs[0].last };
+	for (let i = 0; i < qs.length; i++) {
+		const start = qs[i].first;
+		let count = 0;
+		let last = start;
+		for (let j = i; j < qs.length; j++) {
+			if (qs[j].first - start > maxSpanS) break;
+			count++;
+			last = Math.max(last, Math.min(qs[j].last, start + maxSpanS));
+		}
+		if (count > best.count) {
+			best = { count, first: start, last };
+		}
+	}
+	return best;
+}
+
+/**
  * @param {Map} hits темы записи (collectHits)
  * @param {Map} [names] названия паков на кадрах (collectNames)
+ * @param {number} [min]
+ * @param {{ qHits?: Map|null, signs?: number }} [extra] вторичный индекс вопросов слабых паков
  * @returns {{packs: Array, near: Array}} packs — засчитанные; near — лучшие
  *   из незасчитанных (1–2 темы), чтобы глазами подогнать порог
  */
-export function judge(hits, index, names = new Map(), min = MIN_THEMES) {
+export function judge(hits, index, names = new Map(), min = MIN_THEMES, extra = {}) {
 	const byPack = new Map(); // ключ → Set(id опознающих тем)
 	const structByPack = new Map(); // ключ → Set(id тем из header/board)
 	for (const h of hits.values()) {
@@ -228,6 +280,71 @@ export function judge(hits, index, names = new Map(), min = MIN_THEMES) {
 			rival: rival ? { key: rival[0], pack: index.packs.get(rival[0]), themes: rival[1].size } : null,
 		});
 		for (const id of ids) taken.add(id);
+	}
+
+	// Вторичный дожим для «слабых по темам» паков (< 3 structDistinctive тем) через
+	// шингл-индекс вопросов из embeddings.db. Включается строго тогда, когда на записи
+	// подтверждён SIGame (signs >= 5), а обычный разбор по темам дал 0 паков.
+	const qHits = extra?.qHits;
+	const signs = Number(extra?.signs || 0);
+	if (packs.length === 0 && signs >= 5 && qHits && qHits.size > 0) {
+		const qCandidates = [];
+		for (const [key, byQ] of qHits) {
+			const pack = index.packs.get(key);
+			if (!pack || (pack.distinctiveThemes || 0) >= 3) continue;
+			const win = bestQuestionWindow(byQ);
+			if (win.count < 2) continue;
+
+			const distIds = byPack.get(key) || new Set();
+			const distCount = distIds.size;
+			const name = names.get(key);
+			const nameOk = Boolean(name && name.first <= win.last + 120 && name.first >= win.first - 7200);
+			const structWin = structHitsFor(key, win.first - 1800, win.last + 1800);
+
+			// Q1: ≥ 3 уникальных вопроса этого пака в 2-часовом окне
+			// Q2: ≥ 2 уникальных вопроса + хотя бы один подтверждающий сигнал (тема/название)
+			const ok = win.count >= 3
+				|| (win.count >= 2 && (distCount >= 1 || structWin.length >= 3 || nameOk));
+			if (!ok) continue;
+
+			qCandidates.push({
+				key,
+				pack,
+				qCount: win.count,
+				distCount,
+				structWin,
+				name,
+				nameAt: nameOk ? name.first : null,
+				first: Math.min(win.first, ...(structWin.length ? structWin.map(x => x.winFirst) : [])),
+				last: Math.max(win.last, ...(structWin.length ? structWin.map(x => x.winLast) : [])),
+			});
+		}
+
+		qCandidates.sort((a, b) =>
+			b.qCount - a.qCount
+			|| b.distCount - a.distCount
+			|| b.structWin.length - a.structWin.length
+			|| a.pack.id - b.pack.id
+		);
+
+		for (const c of qCandidates) {
+			const all = [...hits.values()].filter(h => h.th.packs.includes(c.key));
+			const reportHits = c.structWin.map(x => x.h);
+			packs.push({
+				key: c.key,
+				pack: c.pack,
+				themes: Math.max(c.distCount, c.structWin.length, c.qCount),
+				allThemes: all.length,
+				byQuestions: c.qCount,
+				from: c.nameAt != null ? Math.min(c.nameAt, Math.max(0, c.first - LEAD_S)) : Math.max(0, c.first - LEAD_S),
+				name: c.name ? { at: c.name.first, frames: c.name.frames, seen: c.name.seen, d: c.name.d } : null,
+				to: c.last,
+				names: reportHits.length
+					? reportHits.sort((a, b) => a.first - b.first).map(h => h.th.name)
+					: [`[${c.qCount} вопр.]`],
+				rival: null,
+			});
+		}
 	}
 
 	const near = [...byPack.entries()]

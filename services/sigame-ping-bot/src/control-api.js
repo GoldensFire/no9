@@ -40,6 +40,19 @@ async function readJsonBody(req) {
 	return JSON.parse(Buffer.concat(chunks).toString('utf8'));
 }
 
+async function readBinaryBody(req, maxBytes = 100 * 1024 * 1024) {
+	const chunks = [];
+	let size = 0;
+	for await (const chunk of req) {
+		size += chunk.length;
+		if (size > maxBytes) {
+			throw new Error(`Размер загружаемого архива превышает лимит (${Math.round(maxBytes / 1024 / 1024)} МБ)`);
+		}
+		chunks.push(chunk);
+	}
+	return Buffer.concat(chunks);
+}
+
 export function startControlApi({
 	host = '127.0.0.1',
 	port = 3099,
@@ -52,6 +65,8 @@ export function startControlApi({
 	getGuild,
 	getInviteStats,
 	getSigameMonitor = null,
+	getBackupManager = null,
+	getBackupGuard = null,
 	onConfigSaved = null,
 	onRestartRequest,
 }) {
@@ -249,6 +264,215 @@ export function startControlApi({
 
 				sendJson(res, 400, { error: `Неизвестное действие: ${action}` });
 				return;
+			}
+
+			// --- Подсистема резервного копирования Discord-сервера (/backups/*) ---
+			if (url.pathname === '/backups' || url.pathname.startsWith('/backups/')) {
+				const bm = getBackupManager?.();
+				if (!bm) {
+					sendJson(res, 501, { error: 'Модуль бэкапов не инициализирован' });
+					return;
+				}
+
+				if (url.pathname === '/backups' && req.method === 'GET') {
+					const guildId = url.searchParams.get('guildId') || '';
+					const limit = Number(url.searchParams.get('limit') || 100);
+					sendJson(res, 200, bm.listBackups({ guildId, limit }));
+					return;
+				}
+
+				if (url.pathname === '/backups/create' && req.method === 'POST') {
+					const body = await readJsonBody(req);
+					const { job } = bm.startCreateJob({
+						guildId: body.guildId || '',
+						kind: 'manual',
+						label: body.label || '',
+						pinned: Boolean(body.pinned),
+						createdBy: 'admin-panel',
+						options: {
+							...(body.includeAssets !== undefined ? { includeAssets: Boolean(body.includeAssets) } : {}),
+							...(body.includeBans !== undefined ? { includeBans: Boolean(body.includeBans) } : {}),
+							...(body.includePins !== undefined ? { includePins: Boolean(body.includePins) } : {}),
+							...(body.includeInfoMessages !== undefined ? { includeInfoMessages: Boolean(body.includeInfoMessages) } : {}),
+							...(body.includeMemberRoles ? { includeMemberRoles: String(body.includeMemberRoles) } : {}),
+						},
+					});
+					sendJson(res, 202, { ok: true, jobId: job.id, job });
+					return;
+				}
+
+				// Этап 3: Живой щит (дрифт-отчёты и Anti-Nuke)
+				if (url.pathname === '/backups/guard' && req.method === 'GET') {
+					const bg = getBackupGuard?.();
+					if (!bg) {
+						sendJson(res, 501, { error: 'Живой щит не инициализирован' });
+						return;
+					}
+					const guildId = url.searchParams.get('guildId') || '';
+					const limit = Number(url.searchParams.get('limit') || 30);
+					sendJson(res, 200, { ok: true, guard: bg.getStatus({ guildId, limit }) });
+					return;
+				}
+
+				if (url.pathname === '/backups/guard/drift-check' && req.method === 'POST') {
+					const bg = getBackupGuard?.();
+					if (!bg) {
+						sendJson(res, 501, { error: 'Живой щит не инициализирован' });
+						return;
+					}
+					const body = await readJsonBody(req);
+					const result = await bg.runDriftCheck({
+						force: body.force !== false,
+						guildId: body.guildId || '',
+					});
+					sendJson(res, 200, result);
+					return;
+				}
+
+				// Этап 4: Инкрементальный архив каналов
+				if (url.pathname === '/backups/archive' && req.method === 'GET') {
+					const guildId = url.searchParams.get('guildId') || '';
+					sendJson(res, 200, bm.listArchives({ guildId }));
+					return;
+				}
+
+				if (url.pathname === '/backups/archive/sync' && req.method === 'POST') {
+					const body = await readJsonBody(req);
+					const { job } = bm.startArchiveSyncJob({
+						guildId: body.guildId || '',
+						channelIds: Array.isArray(body.channelIds) ? body.channelIds : null,
+						maxMessagesPerSync: body.maxMessagesPerSync ? Number(body.maxMessagesPerSync) : null,
+						startedBy: 'admin-panel',
+					});
+					sendJson(res, 202, { ok: true, jobId: job.id, job });
+					return;
+				}
+
+				const arcExportMatch = url.pathname.match(/^\/backups\/archive\/([^/]+)\/export$/);
+				if (arcExportMatch && req.method === 'GET') {
+					const format = url.searchParams.get('format') === 'json' ? 'json' : 'html';
+					const { filename, contentType, buffer } = bm.exportArchive(decodeURIComponent(arcExportMatch[1]), format);
+					res.writeHead(200, {
+						'Content-Type': contentType,
+						'Content-Disposition': `attachment; filename="${filename}"`,
+						'Content-Length': buffer.length,
+						'Cache-Control': 'no-store',
+					});
+					res.end(buffer);
+					return;
+				}
+
+				const arcDelMatch = url.pathname.match(/^\/backups\/archive\/([^/]+)$/);
+				if (arcDelMatch && req.method === 'DELETE') {
+					sendJson(res, 200, bm.deleteArchive(decodeURIComponent(arcDelMatch[1])));
+					return;
+				}
+
+				if (url.pathname === '/backups/import' && req.method === 'POST') {
+					const label = url.searchParams.get('label') || '';
+					const buf = await readBinaryBody(req, 100 * 1024 * 1024);
+					const imported = bm.importBackup(buf, { createdBy: 'admin-panel', label });
+					sendJson(res, 200, imported);
+					return;
+				}
+
+				if (url.pathname === '/backups/template-sync' && req.method === 'POST') {
+					const body = await readJsonBody(req);
+					const result = await bm.syncTemplate({ guildId: body.guildId || '' });
+					sendJson(res, 200, result);
+					return;
+				}
+
+				const jobCancelMatch = url.pathname.match(/^\/backups\/jobs\/([^/]+)\/cancel$/);
+				if (jobCancelMatch && req.method === 'POST') {
+					const result = bm.cancelJob(decodeURIComponent(jobCancelMatch[1]));
+					sendJson(res, result.ok ? 200 : 404, result);
+					return;
+				}
+
+				const jobMatch = url.pathname.match(/^\/backups\/jobs\/([^/]+)$/);
+				if (jobMatch && req.method === 'GET') {
+					const job = bm.getJob(decodeURIComponent(jobMatch[1]));
+					if (!job) {
+						sendJson(res, 404, { error: 'Задача не найдена' });
+						return;
+					}
+					sendJson(res, 200, { ok: true, job });
+					return;
+				}
+
+				const blobMatch = url.pathname.match(/^\/backups\/([^/]+)\/blob\/([a-f0-9]{64})$/i);
+				if (blobMatch && req.method === 'GET') {
+					const blob = bm.getBlob(decodeURIComponent(blobMatch[1]), blobMatch[2]);
+					if (!blob) {
+						sendJson(res, 404, { error: 'Файл не найден' });
+						return;
+					}
+					res.writeHead(200, {
+						'Content-Type': blob.mime,
+						'Content-Length': blob.buffer.length,
+						'Cache-Control': 'private, max-age=3600',
+					});
+					res.end(blob.buffer);
+					return;
+				}
+
+				const diffMatch = url.pathname.match(/^\/backups\/([^/]+)\/diff$/);
+				if (diffMatch && req.method === 'GET') {
+					const against = url.searchParams.get('against') || 'live';
+					const result = await bm.diffBackup(decodeURIComponent(diffMatch[1]), against);
+					sendJson(res, 200, result);
+					return;
+				}
+
+				const pinMatch = url.pathname.match(/^\/backups\/([^/]+)\/pin$/);
+				if (pinMatch && req.method === 'POST') {
+					const body = await readJsonBody(req);
+					const result = bm.pinBackup(decodeURIComponent(pinMatch[1]), body);
+					sendJson(res, 200, result);
+					return;
+				}
+
+				const dlMatch = url.pathname.match(/^\/backups\/([^/]+)\/download$/);
+				if (dlMatch && req.method === 'GET') {
+					const { filename, buffer } = bm.exportBackup(decodeURIComponent(dlMatch[1]));
+					res.writeHead(200, {
+						'Content-Type': 'application/gzip',
+						'Content-Disposition': `attachment; filename="${filename}"`,
+						'Content-Length': buffer.length,
+						'Cache-Control': 'no-store',
+					});
+					res.end(buffer);
+					return;
+				}
+
+				const restoreRolesMatch = url.pathname.match(/^\/backups\/([^/]+)\/restore-roles$/);
+				if (restoreRolesMatch && req.method === 'POST') {
+					const body = await readJsonBody(req);
+					const { job } = bm.startRestoreMemberRolesJob(decodeURIComponent(restoreRolesMatch[1]), body, { startedBy: 'admin-panel' });
+					sendJson(res, 202, { ok: true, jobId: job.id, job });
+					return;
+				}
+
+				const restoreMatch = url.pathname.match(/^\/backups\/([^/]+)\/restore$/);
+				if (restoreMatch && req.method === 'POST') {
+					const body = await readJsonBody(req);
+					const { job } = bm.startRestoreJob(decodeURIComponent(restoreMatch[1]), body, { startedBy: 'admin-panel' });
+					sendJson(res, 202, { ok: true, jobId: job.id, job });
+					return;
+				}
+
+				const itemMatch = url.pathname.match(/^\/backups\/([^/]+)$/);
+				if (itemMatch && req.method === 'GET') {
+					const details = bm.getBackupDetails(decodeURIComponent(itemMatch[1]));
+					sendJson(res, 200, details);
+					return;
+				}
+				if (itemMatch && req.method === 'DELETE') {
+					const result = bm.deleteBackup(decodeURIComponent(itemMatch[1]));
+					sendJson(res, 200, result);
+					return;
+				}
 			}
 
 			sendJson(res, 404, { error: 'Not Found' });

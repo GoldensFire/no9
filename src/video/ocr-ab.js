@@ -26,7 +26,7 @@ import { grid, windowsOf } from '../twitch/plan.js';
 import { judgeHostBot } from '../twitch/showman.js';
 import { linkGames, savePackStreams } from '../twitch/store.js';
 import { openMedia, videosById as twitchVideosById } from '../twitch/twitch.js';
-import { collectHits, collectNames, judge } from '../twitch/verdict.js';
+import { collectHits, collectNames, collectQuestionHits, judge } from '../twitch/verdict.js';
 import { getRecordDetails, parseVkliveRecordRef, VKLIVE_HEADERS } from '../vklive/api.js';
 import { videosByIds as vkVideosByIds, VKVIDEO_HEADERS } from '../vkvideo/api.js';
 import { detectHlsTools, grabHlsFrame, parseHlsPlaylist } from './hls.js';
@@ -226,6 +226,7 @@ function evaluateFrameLines(frameItems, index) {
 			t: f.at,
 			matches: an.matches,
 			names: an.names,
+			qMatches: an.qMatches,
 			sign: an.sign,
 			words: frameWords(f.lines),
 			host: null,
@@ -233,7 +234,8 @@ function evaluateFrameLines(frameItems, index) {
 	}
 	shot.sort((a, b) => a.t - b.t);
 	const hits = collectHits(shot);
-	const verdict = judge(hits, index, collectNames(shot));
+	const signs = shot.filter(f => f.sign).length;
+	const verdict = judge(hits, index, collectNames(shot), undefined, { qHits: collectQuestionHits(shot), signs });
 	for (const p of verdict.packs) {
 		p.marks = marksOf(shot, p, themeWordsOf(index, p.key));
 		p.hostBot = judgeHostBot(shot, p);

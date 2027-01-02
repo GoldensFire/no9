@@ -824,7 +824,7 @@ test('Волна 1.2: мониторинг SIGame, авто-сбой/восст�
 		// 1. Синхронизация слэш-команд
 		const syncRes = await syncGuildCommands(h.guild);
 		assert.equal(syncRes.count, GUILD_COMMANDS.length);
-		assert.deepEqual(syncedCmds.map(c => c.name), ['sigame', 'outage']);
+		assert.deepEqual(syncedCmds.map(c => c.name), ['sigame', 'outage', 'backup']);
 
 		// 2. Команда /sigame -> эфемерный статус + кнопка Показать в чат
 		const sigameReplies = [];

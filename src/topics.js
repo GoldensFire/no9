@@ -773,6 +773,17 @@ export function toPrimary(shares, questions, kinds = []) {
 		return { topic, share, musical };
 	}
 
+	// Пак состоит только из аниме и манги, но ни одно не взяло порог 60%
+	// (например, 53% аниме и 47% манги): это всё равно аниме- или манга-пак
+	// по большей доле, а не солянка (при равенстве — аниме).
+	const anime = shares.anime ?? 0;
+	const manga = shares.manga ?? 0;
+	if (anime > 0 && manga > 0
+		&& EXCLUSIVE_TOPIC_KEYS.every(key => key === 'anime' || key === 'manga' || (shares[key] ?? 0) === 0)) {
+		const pick = anime >= manga ? 'anime' : 'manga';
+		return { topic: pick, share: shares[pick], musical };
+	}
+
 	if (musical) {
 		return { topic: MUSIC_KEY, share: shares[MUSIC_KEY], musical };
 	}

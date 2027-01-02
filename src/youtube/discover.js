@@ -8,10 +8,11 @@ import { gqlBatch } from '../twitch/twitch.js';
 import { SIGAME_TITLE_RE } from '../twitch/plan.js';
 import { MAX_TRIES } from '../twitch/store.js';
 import { pickChannelsFair } from '../video/channels.js';
-import { apiMode, channelUploads, isDataQuotaHit, parseYoutubeChannelRef, playlistVideos, resolveChannels, searchPlaylists, searchVideos, videosById } from './api.js';
-import { shouldSkipPreview, shouldSkipVideo } from './plan.js';
+import { CHANNEL_PLAYLIST_SOFT_RE, isSoftSigameTitle, isStrongPackTitle, MIN_CONFIRMED_LENGTH_S } from '../video/soft-filter.js';
+import { apiMode, channelPlaylists, channelUploads, isDataQuotaHit, parseYoutubeChannelRef, playlistVideos, resolveChannels, searchPlaylists, searchVideos, videosById } from './api.js';
+import { MIN_LENGTH_S, PLAN_VERSION, shouldSkipPreview, shouldSkipVideo } from './plan.js';
 
-/** 11 проверенных запросов (9 базовых из youtube-gemini-plan.md + 2 высокоточных RU-запроса). */
+/** 15 проверенных запросов (RU + UK + EN). */
 export const SEARCH_QUERIES = [
 	'sigame',
 	'сигейм',
@@ -24,14 +25,29 @@ export const SEARCH_QUERIES = [
 	'своя игра twitch',
 	'своя игра твич',
 	'своя игра солянка',
+	'своя гра',
+	'своя гра пак',
+	'sigame stream',
+	'sigame pack',
 ];
 
 export const PLAYLIST_SEARCH_QUERIES = [
 	'своя игра sigame',
 	'sigame',
 	'сигейм',
+	'си гейм',
+	'своя игра',
+	'сишечка',
+	'свояк',
 	'своя игра стрим',
 	'своя игра пак',
+	'своя игра солянка',
+	'своя игра аниме',
+	'своя игра музыка',
+	'своя игра кино',
+	'своя игра твич',
+	'своя игра twitch',
+	'своя гра',
 ];
 
 /** Дополнительные запросы для глубоких волн бесконечного обхода (wave >= 2, через бесплатный InnerTube). */
@@ -43,7 +59,8 @@ export const DEEP_SEARCH_QUERIES = [
 	'свояк игра',
 	'своячок',
 	'сигейм пак',
-	'sigame pack',
+	'своя гра стрім',
+	'sigame vod',
 	'сионлайн',
 	'si online',
 	'своя игра аниме',
@@ -59,6 +76,15 @@ export const DEEP_SEARCH_QUERIES = [
 	'своя игра 2022',
 	'своя игра 2021',
 ];
+
+/** Старые подтверждённые SIGame-видео (yt-v1/yt-v2 до planDrillDown) без найденного пака нужно допроверить на yt-v3. */
+function isStaleYoutubePlan(row) {
+	if (!row || row.status !== 'done') return false;
+	if (Number(row.has_packs || 0) > 0) return false;
+	if (Number(row.signs || 0) < 5) return false;
+	const pk = String(row.plan_key || '');
+	return pk.startsWith('yt-') && !pk.startsWith(`${PLAN_VERSION}/`);
+}
 
 /** Вытащить все http(s)-ссылки и голые youtube.com/... из свободного текста (описание канала или панели Twitch). */
 function extractUrls(text) {
@@ -238,6 +264,7 @@ export async function discover({
 	channels = [],
 	channelYield = new Map(),
 	extraRefs = [],
+	extraPlaylists = [],
 	rescan = false,
 	preferInnertubeSearch = false,
 	wave = 1,
@@ -279,6 +306,7 @@ export async function discover({
 		searchRaw: 0,
 		channelsChecked: 0,
 		channelRaw: 0,
+		channelPlaylistsTabsChecked: 0,
 		playlistsChecked: 0,
 		playlistRaw: 0,
 		retries: 0,
@@ -291,15 +319,35 @@ export async function discover({
 		const y = yieldOf(chId);
 		return y.scanned >= 5 && y.withPacks === 0;
 	};
+	const channelMeta = new Map(channels.map(c => [String(c.channel_id || ''), c]));
+	const isConfirmedChannel = chId => {
+		const id = String(chId || '');
+		if (!id) return false;
+		const y = yieldOf(id);
+		if (y.withPacks >= 2) return true;
+		const meta = channelMeta.get(id);
+		return Boolean(meta && (meta.source === 'twitch' || meta.twitch_login));
+	};
+	const isPackChannel = chId => {
+		const id = String(chId || '');
+		if (!id) return false;
+		const y = yieldOf(id);
+		if (y.withPacks >= 1) return true;
+		const meta = channelMeta.get(id);
+		return Boolean(meta && (meta.source === 'twitch' || meta.twitch_login));
+	};
 
-	// videoId → { sources: Set<'search'|'channel'>, preview: object|null }
+	// videoId → { sources: Set<'search'|'channel'>, preview: object|null, channelIdx?: number }
 	const candidates = new Map();
-	const addCandidate = (item, src) => {
+	const addCandidate = (item, src, extra = null) => {
 		const id = typeof item === 'string' ? item : item?.id;
 		if (!id) return;
 		let entry = candidates.get(id);
-		if (!entry) candidates.set(id, entry = { sources: new Set(), preview: null });
+		if (!entry) candidates.set(id, entry = { sources: new Set(), preview: null, channelIdx: Infinity });
 		entry.sources.add(src);
+		if (extra?.channelIdx != null && extra.channelIdx < entry.channelIdx) {
+			entry.channelIdx = extra.channelIdx;
+		}
 		if (item && typeof item === 'object') {
 			if (!entry.preview) entry.preview = { ...item };
 			else {
@@ -408,7 +456,10 @@ export async function discover({
 				stats.channelsChecked++;
 				stats.channelRaw += res.ids.length;
 				checkedChannelIds.push(ch.channel_id);
-				for (const item of res.items || res.ids) addCandidate(item, 'channel');
+				const list = res.items || res.ids;
+				for (let idx = 0; idx < list.length; idx++) {
+					addCandidate(list[idx], 'channel', { channelIdx: idx });
+				}
 			} catch (e) {
 				stats.errors.push(`канал ${ch.title || ch.channel_id}: ${e.message}`);
 			}
@@ -416,10 +467,11 @@ export async function discover({
 	};
 	await Promise.all(Array.from({ length: Math.min(CHANNEL_CONCURRENCY, channelPool.length) }, channelWorker));
 
-	// 2.4 Поиск и обход YouTube-плейлистов (type=playlist, через бесплатный InnerTube):
+	// 2.4 Поиск и обход YouTube-плейлистов (поиск + вкладка «Плейлисты» паковых каналов через бесплатный InnerTube):
 	// если само название плейлиста матчит SIGAME_TITLE_RE (и не отсекается стоп-фильтрами НТВ/шоу),
 	// то ролики внутри него идут с requireTitleMatch = false (ловит «Кооп-стрим», «ЧУЖАЯ ИГРА» и т. п.).
 	const playlistHintIds = new Set();
+	const playlistSoftIds = new Set();
 	const foundPlaylists = new Map();
 	const plSearchPages = (backfill || deep) ? 2 : 1;
 	for (const pq of PLAYLIST_SEARCH_QUERIES) {
@@ -433,17 +485,58 @@ export async function discover({
 				// Плейлисты без явного SIGame в названии берём только с высокоточных запросов (и для их роликов оставляем requireTitleMatch: true)
 				const strictQuery = /sigame|сигейм/i.test(pq);
 				if (!titleMatches && !strictQuery) continue;
-				foundPlaylists.set(pl.id, { ...pl, sigameTitle: titleMatches });
+				foundPlaylists.set(pl.id, { ...pl, sigameTitle: titleMatches, softArchive: false });
 			}
 		} catch (e) {
 			stats.errors.push(`плейлисты «${pq}»: ${e.message}`);
 		}
 	}
-	const plLimit = (backfill || deep) ? 60 : 20;
+
+	// 2.4b Вкладка «Плейлисты» у подтверждённых паковых и Twitch-каналов (бесплатный InnerTube browse)
+	const packChannelsForPl = channelPool.filter(c => isPackChannel(c.channel_id));
+	const plTabLimit = (backfill || deep) ? packChannelsForPl.length : Math.min(120, packChannelsForPl.length);
+	const plTabPool = packChannelsForPl.slice(0, plTabLimit);
+	let plTabCursor = 0;
+	const plTabWorker = async () => {
+		while (plTabCursor < plTabPool.length) {
+			const ch = plTabPool[plTabCursor++];
+			try {
+				const res = await channelPlaylists(ch.channel_id, { maxResults: 30, channelTitle: ch.title || '' });
+				stats.channelPlaylistsTabsChecked++;
+				for (const pl of res.playlists || []) {
+					if (!pl?.id || foundPlaylists.has(pl.id)) continue;
+					const titleMatches = SIGAME_TITLE_RE.test(pl.title || '');
+					const softMatches = !titleMatches && CHANNEL_PLAYLIST_SOFT_RE.test(pl.title || '');
+					if (!titleMatches && !softMatches) continue;
+					const chk = shouldSkipPreview({ title: pl.title, channelTitle: ch.title || '' }, { requireTitleMatch: false });
+					if (chk.skip) continue;
+					foundPlaylists.set(pl.id, {
+						...pl,
+						sigameTitle: titleMatches,
+						softArchive: softMatches,
+						fromPackChannel: true,
+					});
+				}
+			} catch (e) {
+				stats.errors.push(`вкладка плейлистов ${ch.title || ch.channel_id}: ${e.message}`);
+			}
+		}
+	};
+	if (plTabPool.length) {
+		await Promise.all(Array.from({ length: Math.min(6, plTabPool.length) }, plTabWorker));
+	}
+
+	const plLimit = (backfill || deep) ? 150 : 45;
 	const plMaxVideos = (backfill || deep) ? 200 : 60;
-	// Сначала плейлисты с SIGame в названии, потом прочие с высокоточных запросов
+	// Сначала плейлисты из Telegram-моста и паковых каналов (с явным SIGame в названии), затем найденные поиском
+	for (const plRef of extraPlaylists) {
+		const plId = String(plRef?.id || '').trim();
+		if (!plId || foundPlaylists.has(plId)) continue;
+		foundPlaylists.set(plId, { id: plId, title: '', sigameTitle: Boolean(plRef.sigameHint), fromTelegram: true });
+	}
+	const plRank = p => (p.fromTelegram ? 4 : 0) + (p.sigameTitle ? 2 : 0) + (p.fromPackChannel ? 1 : 0);
 	const plPool = [...foundPlaylists.values()]
-		.sort((a, b) => Number(b.sigameTitle) - Number(a.sigameTitle))
+		.sort((a, b) => plRank(b) - plRank(a))
 		.slice(0, plLimit);
 	let plCursor = 0;
 	const plWorker = async () => {
@@ -456,6 +549,7 @@ export async function discover({
 				for (const item of res.items || res.ids) {
 					const vid = typeof item === 'string' ? item : item?.id;
 					if (vid && pl.sigameTitle) playlistHintIds.add(vid);
+					else if (vid && pl.softArchive) playlistSoftIds.add(vid);
 					addCandidate(item, 'playlist');
 				}
 			} catch (e) {
@@ -476,19 +570,36 @@ export async function discover({
 		if (ref.sigameHint) tgHintIds.add(id);
 	}
 
-	// 2.6 Прямая очередь добора error-записей (tries < MAX_TRIES), независимо от окна days и среза каналов
+	// 2.6 Прямая очередь добора error-записей (tries < MAX_TRIES), старых SIGame-видео на планах
+	// yt-v1/yt-v2 (до planDrillDown) и — в локальном режиме — restricted (18+/unlisted) после Gemini.
 	const retryIds = new Set();
 	const retryRows = [];
+	const staleRows = [];
+	const localRestrictedRows = [];
 	for (const row of known.values()) {
-		if (row.status !== 'error' || Number(row.tries || 0) >= MAX_TRIES) continue;
 		const id = String(row.video_id || '').trim();
 		if (!/^[A-Za-z0-9_-]{11}$/.test(id) || sessionSkipped?.has(id) || candidates.has(id)) continue;
-		retryRows.push(row);
+		if (row.status === 'error' && Number(row.tries || 0) < MAX_TRIES) {
+			retryRows.push(row);
+		} else if (!rescan && isStaleYoutubePlan(row)) {
+			staleRows.push(row);
+		} else if (preferInnertubeSearch && row.status === 'restricted' && String(row.plan_key || '').startsWith('yt-')) {
+			localRestrictedRows.push(row);
+		}
 	}
 	retryRows.sort((a, b) => Number(b.signs || 0) - Number(a.signs || 0) || Number(a.tries || 0) - Number(b.tries || 0));
+	staleRows.sort((a, b) => Number(b.signs || 0) - Number(a.signs || 0));
 	for (const row of retryRows.slice(0, 60)) {
 		retryIds.add(String(row.video_id));
 		addCandidate(String(row.video_id), 'retry');
+	}
+	for (const row of staleRows.slice(0, 40)) {
+		retryIds.add(String(row.video_id));
+		addCandidate(String(row.video_id), 'rescan-plan');
+	}
+	for (const row of localRestrictedRows.slice(0, 60)) {
+		retryIds.add(String(row.video_id));
+		addCandidate(String(row.video_id), 'local-restricted');
 	}
 	stats.retries = retryIds.size;
 
@@ -505,12 +616,14 @@ export async function discover({
 
 	const noteSkipReason = reason => {
 		if (reason === 'прямой эфир / анонс') skipped.live++;
-		else if (reason === 'короче 15 мин') skipped.short++;
+		else if (reason === 'короче 15 мин' || reason === 'короче 10 мин') skipped.short++;
 		else skipped.noise++;
 	};
 
 	// Отсеиваем уже известные, старые (в ежедневном режиме) и явный шум по заголовку ДО videosById,
-	// чтобы не гонять по 15 000 лишних запросов videos.list / InnerTube player
+	// чтобы не гонять по 15 000 лишних запросов videos.list / InnerTube player.
+	// Для подтверждённых каналов (withPacks >= 2 или Twitch-мост) пропускаем свежие ролики (до 15 последних
+	// на канал) и ролики с мягкими маркерами в заголовке до videosById, чтобы проверить их description и tags.
 	const toFetch = [];
 	for (const [id, entry] of candidates) {
 		if (sessionSkipped?.has(id)) {
@@ -522,7 +635,8 @@ export async function discover({
 			const geminiRestrictedForLocal = preferInnertubeSearch
 				&& prev.status === 'restricted'
 				&& String(prev.plan_key || '').startsWith('yt-');
-			if (!geminiRestrictedForLocal && (prev.status === 'done' || prev.status === 'gone' || prev.status === 'restricted')) {
+			const stalePlan = isStaleYoutubePlan(prev);
+			if (!geminiRestrictedForLocal && !stalePlan && (prev.status === 'done' || prev.status === 'gone' || prev.status === 'restricted')) {
 				skipped.seen++;
 				continue;
 			}
@@ -536,11 +650,24 @@ export async function discover({
 			const fromTelegram = tgRefIds.has(id);
 			const fromRetry = retryIds.has(id);
 			const fromPlaylist = playlistHintIds.has(id);
+			const fromSoftPlaylist = playlistSoftIds.has(id);
+			const confirmedCh = entry.sources.has('channel') && isConfirmedChannel(p.channelId);
+			const minLength = (confirmedCh || fromPlaylist || fromSoftPlaylist || fromTelegram)
+				? MIN_CONFIRMED_LENGTH_S
+				: MIN_LENGTH_S;
 			if (!fromTelegram && !fromRetry && !fromPlaylist && channelCutoff > 0 && p.publishedAt > 0 && p.publishedAt < channelCutoff) {
 				skipped.old++;
 				continue;
 			}
-			const pre = shouldSkipPreview(p, { requireTitleMatch: !(tgHintIds.has(id) || fromRetry || fromPlaylist) });
+			// Для подтверждённого канала даём последним 15 видео шанс пройти до videosById,
+			// чтобы проверить description и tags (при нейтральном заголовке вроде «Стрим 25.12»)
+			const deferMetaCheck = (confirmedCh && entry.channelIdx < 15) || fromSoftPlaylist;
+			const pre = shouldSkipPreview(p, {
+				requireTitleMatch: !(tgHintIds.has(id) || fromRetry || fromPlaylist || deferMetaCheck),
+				allowSoftTitle: confirmedCh && (preferInnertubeSearch || fromSoftPlaylist),
+				allowStrongPackTitle: confirmedCh,
+				minLength,
+			});
 			if (pre.skip) {
 				noteSkipReason(pre.reason);
 				if (fromTelegram && pre.reason !== 'прямой эфир / анонс') prunedExtraIds.push(id);
@@ -556,7 +683,7 @@ export async function discover({
 		stats.mode = 'innertube (квота data-v3 исчерпана)';
 	}
 	// Если InnerTube player вернул botCheck/сбой, но превью из search/browse уже содержит
-	// название и длину >= 15 мин, всё равно пускаем видео в просмотр (в ежедневном режиме —
+	// название и длину >= minLength, всё равно пускаем видео в просмотр (в ежедневном режиме —
 	// только ролики из свежего поиска или с датой не старше channelCutoff), чтобы проверка на
 	// бота не срезала готовых кандидатов.
 	if (preferInnertubeSearch || channelCutoff === 0 || botChecked > 0) {
@@ -565,7 +692,10 @@ export async function discover({
 			if (videos.has(id) || missingSet.has(id)) continue;
 			const entry = candidates.get(id);
 			const p = entry?.preview;
-			if (!p || !p.title || p.isLive || (p.length || 0) < 900) continue;
+			const minLen = (playlistHintIds.has(id) || playlistSoftIds.has(id) || isConfirmedChannel(p?.channelId))
+				? MIN_CONFIRMED_LENGTH_S
+				: MIN_LENGTH_S;
+			if (!p || !p.title || p.isLive || (p.length || 0) < minLen) continue;
 			if (channelCutoff > 0 && !preferInnertubeSearch) {
 				const freshEnough = p.publishedAt > 0
 					? p.publishedAt >= channelCutoff
@@ -579,6 +709,7 @@ export async function discover({
 				channelTitle: p.channelTitle || '',
 				title: p.title,
 				description: '',
+				tags: [],
 				publishedAt: p.publishedAt || 0,
 				length: p.length,
 				views: null,
@@ -610,11 +741,22 @@ export async function discover({
 		const fromTelegram = srcs.some(s => s.startsWith('telegram'));
 		const fromRetry = retryIds.has(id);
 		const fromPlaylist = playlistHintIds.has(id);
+		const fromSoftPlaylist = playlistSoftIds.has(id);
+		const confirmedCh = isConfirmedChannel(v.channelId);
+		const minLength = (confirmedCh || fromPlaylist || fromSoftPlaylist || fromTelegram)
+			? MIN_CONFIRMED_LENGTH_S
+			: MIN_LENGTH_S;
 		if (!fromTelegram && !fromRetry && !fromPlaylist && channelCutoff > 0 && v.publishedAt > 0 && v.publishedAt < channelCutoff) {
 			skipped.old++;
 			continue;
 		}
-		const check = shouldSkipVideo(v, { requireTitleMatch: !(tgHintIds.has(id) || fromRetry || fromPlaylist) });
+		// Полная проверка: title || description/tags (всегда) || softTitle (локальный OCR / мягкий плейлист) || strongPackTitle (подтверждённый канал)
+		const check = shouldSkipVideo(v, {
+			requireTitleMatch: !(tgHintIds.has(id) || fromRetry || fromPlaylist),
+			allowSoftTitle: preferInnertubeSearch && (confirmedCh || fromSoftPlaylist),
+			allowStrongPackTitle: confirmedCh || fromSoftPlaylist,
+			minLength,
+		});
 		if (check.skip) {
 			noteSkipReason(check.reason);
 			if (fromTelegram && check.reason !== 'прямой эфир / анонс') prunedExtraIds.push(id);

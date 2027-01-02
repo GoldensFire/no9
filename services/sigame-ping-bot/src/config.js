@@ -33,6 +33,9 @@ export function normalizeConfig(raw = {}, base = loadDefaultConfig()) {
 	const monIn = raw.sigameMonitor ?? {};
 	const gatherIn = raw.gather ?? {};
 	const automodIn = raw.automod ?? {};
+	const backupIn = raw.backup ?? {};
+	const backupGuardIn = backupIn.guard ?? {};
+	const backupArchiveIn = backupIn.archive ?? {};
 	const messagesIn = raw.messages ?? {};
 
 	const mode = PING_MODES.has(pingsIn.mode) ? pingsIn.mode : base.pings.mode;
@@ -94,6 +97,40 @@ export function normalizeConfig(raw = {}, base = loadDefaultConfig()) {
 			.map(cleanSnowflake)
 			.filter(Boolean),
 	)].slice(0, 10);
+
+	const cleanIdList = (arr, fallback, limit = 50) => [...new Set(
+		(Array.isArray(arr) ? arr : (fallback ?? []))
+			.map(cleanSnowflake)
+			.filter(Boolean),
+	)].slice(0, limit);
+
+	const backupBase = base.backup ?? {};
+	const backupGuardBase = backupBase.guard ?? {};
+	const backupArchiveBase = backupBase.archive ?? {};
+	const backupInfoChannelIds = cleanIdList(backupIn.infoChannelIds, backupBase.infoChannelIds, 50);
+	const backupExcludeCategoryIds = cleanIdList(backupIn.excludeCategoryIds, backupBase.excludeCategoryIds, 30);
+	const backupExcludeChannelIds = cleanIdList(backupIn.excludeChannelIds, backupBase.excludeChannelIds, 100);
+	const backupOwnerUserIds = cleanIdList(backupIn.ownerUserIds, backupBase.ownerUserIds, 20);
+	const backupTrustedUserIds = cleanIdList(backupGuardIn.trustedUserIds, backupGuardBase.trustedUserIds, 30);
+	const backupMemberRolesWhitelistIds = cleanIdList(backupIn.memberRolesWhitelistIds, backupBase.memberRolesWhitelistIds, 100);
+	const backupArchiveChannelIds = cleanIdList(backupArchiveIn.channelIds, backupArchiveBase.channelIds, 30);
+	const MEMBER_ROLES_MODES = new Set(['none', 'staff_only', 'full']);
+	const memberRolesMode = MEMBER_ROLES_MODES.has(backupIn.memberRolesMode)
+		? backupIn.memberRolesMode
+		: (MEMBER_ROLES_MODES.has(backupBase.memberRolesMode) ? backupBase.memberRolesMode : 'none');
+	let excludeChannelRegex = String(backupIn.excludeChannelRegex ?? backupBase.excludeChannelRegex ?? '').trim().slice(0, 200);
+	if (excludeChannelRegex) {
+		try {
+			new RegExp(excludeChannelRegex, 'i');
+		} catch {
+			excludeChannelRegex = '';
+		}
+	}
+	const syncTemplateCode = String(backupIn.syncTemplateCode ?? backupBase.syncTemplateCode ?? '')
+		.trim()
+		.replace(/^https?:\/\/discord\.new\//i, '')
+		.replace(/[^a-zA-Z0-9_-]/g, '')
+		.slice(0, 64);
 
 	const messages = { ...base.messages };
 	for (const key of Object.keys(base.messages)) {
@@ -175,6 +212,52 @@ export function normalizeConfig(raw = {}, base = loadDefaultConfig()) {
 			ruleId: cleanSnowflake(automodIn.ruleId ?? base.automod.ruleId),
 			ruleName: String(automodIn.ruleName ?? base.automod.ruleName).trim().slice(0, 100) || base.automod.ruleName,
 			customMessage: String(automodIn.customMessage ?? base.automod.customMessage).trim().slice(0, 150) || base.automod.customMessage,
+		},
+		backup: {
+			enabled: backupIn.enabled !== undefined ? Boolean(backupIn.enabled) : (backupBase.enabled !== false),
+			autoEnabled: backupIn.autoEnabled !== undefined ? Boolean(backupIn.autoEnabled) : (backupBase.autoEnabled !== false),
+			autoHourUtc: clampInt(backupIn.autoHourUtc, 0, 23, backupBase.autoHourUtc ?? 4),
+			skipIfUnchanged: backupIn.skipIfUnchanged !== undefined ? Boolean(backupIn.skipIfUnchanged) : (backupBase.skipIfUnchanged !== false),
+			retentionDaily: clampInt(backupIn.retentionDaily, 1, 90, backupBase.retentionDaily ?? 7),
+			retentionWeekly: clampInt(backupIn.retentionWeekly, 0, 52, backupBase.retentionWeekly ?? 4),
+			retentionMonthly: clampInt(backupIn.retentionMonthly, 0, 36, backupBase.retentionMonthly ?? 3),
+			maxStorageMB: clampInt(backupIn.maxStorageMB, 50, 5000, backupBase.maxStorageMB ?? 500),
+			includeAssets: backupIn.includeAssets !== undefined ? Boolean(backupIn.includeAssets) : (backupBase.includeAssets !== false),
+			includeBans: backupIn.includeBans !== undefined ? Boolean(backupIn.includeBans) : (backupBase.includeBans !== false),
+			includePins: backupIn.includePins !== undefined ? Boolean(backupIn.includePins) : (backupBase.includePins !== false),
+			includeInfoMessages: backupIn.includeInfoMessages !== undefined ? Boolean(backupIn.includeInfoMessages) : (backupBase.includeInfoMessages !== false),
+			infoChannelIds: backupInfoChannelIds,
+			excludeCategoryIds: backupExcludeCategoryIds,
+			excludeChannelIds: backupExcludeChannelIds,
+			excludeChannelRegex,
+			ownerUserIds: backupOwnerUserIds,
+			syncTemplateCode,
+			maxAttachmentMB: clampInt(backupIn.maxAttachmentMB, 1, 50, backupBase.maxAttachmentMB ?? 10),
+			maxInfoChannelMessages: clampInt(backupIn.maxInfoChannelMessages, 10, 1000, backupBase.maxInfoChannelMessages ?? 200),
+			memberRolesMode,
+			memberRolesWhitelistIds: backupMemberRolesWhitelistIds,
+			archive: {
+				enabled: backupArchiveIn.enabled !== undefined ? Boolean(backupArchiveIn.enabled) : Boolean(backupArchiveBase.enabled),
+				autoSync: backupArchiveIn.autoSync !== undefined ? Boolean(backupArchiveIn.autoSync) : Boolean(backupArchiveBase.autoSync),
+				channelIds: backupArchiveChannelIds,
+				maxMessagesPerSync: clampInt(backupArchiveIn.maxMessagesPerSync, 50, 5000, backupArchiveBase.maxMessagesPerSync ?? 500),
+			},
+			guard: {
+				enabled: backupGuardIn.enabled !== undefined ? Boolean(backupGuardIn.enabled) : Boolean(backupGuardBase.enabled),
+				driftReportEnabled: backupGuardIn.driftReportEnabled !== undefined
+					? Boolean(backupGuardIn.driftReportEnabled)
+					: (backupGuardBase.driftReportEnabled !== false),
+				driftReportChannelId: cleanSnowflake(backupGuardIn.driftReportChannelId ?? backupGuardBase.driftReportChannelId),
+				antiNukeEnabled: backupGuardIn.antiNukeEnabled !== undefined ? Boolean(backupGuardIn.antiNukeEnabled) : Boolean(backupGuardBase.antiNukeEnabled),
+				windowSec: clampInt(backupGuardIn.windowSec, 10, 300, backupGuardBase.windowSec ?? 30),
+				maxChannelDeletes: clampInt(backupGuardIn.maxChannelDeletes, 2, 20, backupGuardBase.maxChannelDeletes ?? 3),
+				maxRoleDeletes: clampInt(backupGuardIn.maxRoleDeletes, 2, 20, backupGuardBase.maxRoleDeletes ?? 3),
+				maxBans: clampInt(backupGuardIn.maxBans, 2, 50, backupGuardBase.maxBans ?? 5),
+				kickCompromisedBots: backupGuardIn.kickCompromisedBots !== undefined
+					? Boolean(backupGuardIn.kickCompromisedBots)
+					: (backupGuardBase.kickCompromisedBots !== false),
+				trustedUserIds: backupTrustedUserIds,
+			},
 		},
 		bypassRoleIds,
 		bypassRoleNames,

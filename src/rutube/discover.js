@@ -8,9 +8,10 @@
 import { MAX_TRIES } from '../twitch/store.js';
 import { collectTwitchExternalRefs } from '../video/bridge.js';
 import { pickChannelsFair } from '../video/channels.js';
+import { MIN_CONFIRMED_LENGTH_S } from '../video/soft-filter.js';
 import {
 	channelVideos, getVideoDetails, parseRutubeChannelUrl,
-	resolveRutubeChannel, searchVideos,
+	resolveRutubeChannel, RUTUBE_MIN_LENGTH_S, searchVideos,
 } from './api.js';
 import { shouldSkipRutubeVideo } from './filter.js';
 
@@ -123,7 +124,10 @@ export async function discover({
 	const queries = (fullHistory && waveDepth >= 2)
 		? [...RUTUBE_SEARCH_QUERIES, ...RUTUBE_DEEP_SEARCH_QUERIES]
 		: RUTUBE_SEARCH_QUERIES;
-	const searchPages = fullHistory ? Math.min(6, 2 + waveDepth) : 2;
+	// API Rutube возвращает до 100 видео на страницу и игнорирует duration=, поэтому
+	// берём 4 страницы в ежедневном режиме (и до 8 на глубоких волнах), чтобы длинные
+	// стримы не вытеснялись короткими нарезками.
+	const searchPages = fullHistory ? Math.min(8, 3 + waveDepth) : 4;
 
 	const stats = {
 		searchQueries: queries.length,
@@ -139,9 +143,9 @@ export async function discover({
 	const discoveredChannels = new Map();
 	const candidates = new Map(); // vodId → { video, source }
 
-	const addCandidate = (v, source, { requireTitleMatch = true } = {}) => {
+	const addCandidate = (v, source, { requireTitleMatch = true, allowSoftTitle = false, minLength = RUTUBE_MIN_LENGTH_S } = {}) => {
 		if (!v || !v.vodId) return 'invalid';
-		const chk = shouldSkipRutubeVideo(v, { requireTitleMatch });
+		const chk = shouldSkipRutubeVideo(v, { requireTitleMatch, allowSoftTitle, minLength });
 		if (chk.skip) {
 			if (chk.reason?.includes('короче')) skipped.short++;
 			else if (chk.reason?.includes('эфир')) skipped.live++;
@@ -195,7 +199,10 @@ export async function discover({
 				prunedExtraIds.push(rawRefId);
 			} else {
 				stats.bridgeRefs++;
-				const reason = addCandidate(det.video, ref.source || 'telegram', { requireTitleMatch: !ref.sigameHint });
+				const reason = addCandidate(det.video, ref.source || 'telegram', {
+					requireTitleMatch: !ref.sigameHint,
+					minLength: MIN_CONFIRMED_LENGTH_S,
+				});
 				if (reason && !reason.includes('эфир')) prunedExtraIds.push(rawRefId);
 			}
 		} catch (e) {
@@ -211,12 +218,13 @@ export async function discover({
 		channelPool.set(id, {
 			channelId: id,
 			lastCheckedAt: Number(ch.last_checked_at || 0),
+			sigameVideos: Number(ch.sigame_videos || 0),
 			fromTwitch: ch.source === 'twitch' || Boolean(ch.twitch_login),
 		});
 	}
 	for (const [id] of discoveredChannels) {
 		if (/^\d+$/.test(id) && !channelPool.has(id)) {
-			channelPool.set(id, { channelId: id, lastCheckedAt: 0, fromTwitch: false });
+			channelPool.set(id, { channelId: id, lastCheckedAt: 0, sigameVideos: 0, fromTwitch: false });
 		}
 	}
 
@@ -246,7 +254,15 @@ export async function discover({
 			stats.channelsChecked++;
 			stats.channelRaw += vids.length;
 			checkedChannelIds.push(ch.channelId);
-			for (const v of vids) addCandidate(v, 'channel');
+			const y = channelYield.get(String(ch.channelId)) || { scanned: 0, withPacks: 0 };
+			const confirmed = y.withPacks >= 2 || ch.fromTwitch || ch.sigameVideos >= 2;
+			for (const v of vids) {
+				addCandidate(v, 'channel', {
+					requireTitleMatch: true,
+					allowSoftTitle: confirmed,
+					minLength: confirmed ? MIN_CONFIRMED_LENGTH_S : RUTUBE_MIN_LENGTH_S,
+				});
+			}
 		} catch (e) {
 			if (stats.errors.length < 15) stats.errors.push(`канал ${ch.channelId}: ${e.message}`);
 		}
@@ -321,6 +337,8 @@ export async function discover({
 		discoveredChannels: [...discoveredChannels.values()],
 		checkedChannelIds,
 		prunedExtraIds,
+		channelsTotal: allChannels.length,
+		maxWave: 4,
 		stats,
 		skipped,
 		summaryLine,

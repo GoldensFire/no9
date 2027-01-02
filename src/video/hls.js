@@ -17,8 +17,9 @@ import { analyzeFrame } from '../twitch/match.js';
 import { linesOf, ocrPool } from '../twitch/ocr.js';
 import { COARSE, grid, merge, openings, STEP } from '../twitch/plan.js';
 import { inspectShowman, judgeHostBot, MINI_FILTER } from '../twitch/showman.js';
-import { collectHits, collectNames, judge } from '../twitch/verdict.js';
+import { collectHits, collectNames, collectQuestionHits, judge } from '../twitch/verdict.js';
 import { parseChapterTimestamps } from '../youtube/plan.js';
+import { packOcrHints } from './hints.js';
 import { fetchMultiIp } from './http.js';
 
 const execFileAsync = promisify(execFile);
@@ -109,12 +110,16 @@ export function createHlsScanner({ jobs = 6, prefix = 'hls-scan-' } = {}) {
 	}
 	const workers = Math.max(2, Math.min(10, Number(jobs) || Math.min(6, os.cpus().length)));
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+	const recognize = ocrPool(workers);
 	return {
 		...tools,
 		workers,
 		tmp,
-		recognize: ocrPool(workers),
-		close: () => fs.rmSync(tmp, { recursive: true, force: true }),
+		recognize,
+		close: () => {
+			recognize?.close?.();
+			fs.rmSync(tmp, { recursive: true, force: true });
+		},
 	};
 }
 
@@ -447,7 +452,16 @@ export async function scanHlsVideo(video, ctx) {
 					const lines = linesOf(tsv);
 					const host = f.rgb ? await inspectShowman(f.rgb, lines, png, showmanState) : null;
 					const an = analyzeFrame(lines, ctx.index);
-					frames.set(t, { t: f.at, matches: an.matches, names: an.names, sign: an.sign, words: frameWords(lines), host });
+					frames.set(t, {
+						t: f.at,
+						matches: an.matches,
+						names: an.names,
+						qMatches: an.qMatches,
+						sign: an.sign,
+						words: frameWords(lines),
+						host,
+						rawLines: an.sign ? lines : null,
+					});
 					consecutiveErrors = 0;
 				} catch (e) {
 					errors++;
@@ -547,7 +561,8 @@ export async function scanHlsVideo(video, ctx) {
 	let shot = [...frames.values()].sort((a, b) => a.t - b.t);
 	let hits = collectHits(shot);
 	let names = collectNames(shot);
-	let verdict = judge(hits, ctx.index, names);
+	let signs = shot.filter(f => f.sign).length;
+	let verdict = judge(hits, ctx.index, names, undefined, { qHits: collectQuestionHits(shot), signs });
 
 	// Точечный добор near ×2, если пакету не хватило 1–2 кадров до уверенного порога
 	const near2 = verdict.near.filter(n => n.themes >= 2);
@@ -559,7 +574,8 @@ export async function scanHlsVideo(video, ctx) {
 			shot = [...frames.values()].sort((a, b) => a.t - b.t);
 			hits = collectHits(shot);
 			names = collectNames(shot);
-			verdict = judge(hits, ctx.index, names);
+			signs = shot.filter(f => f.sign).length;
+			verdict = judge(hits, ctx.index, names, undefined, { qHits: collectQuestionHits(shot), signs });
 		}
 	}
 
@@ -588,12 +604,16 @@ export async function scanHlsVideo(video, ctx) {
 		p.hostBot = judgeHostBot(shot, p);
 	}
 
+	const ocrHints = verdict.packs.length === 0 && signs >= 5
+		? packOcrHints(shot.filter(f => f.sign && f.rawLines?.length))
+		: null;
+
 	return {
 		status: 'done',
 		mode,
 		variant: media.variant,
 		frames: shot.length,
-		signs: shot.filter(f => f.sign).length,
+		signs,
 		errors,
 		lastError,
 		planKey: `${HLS_PLAN_KEY}/${media.variant}`,
@@ -602,6 +622,7 @@ export async function scanHlsVideo(video, ctx) {
 		names: verdict.names,
 		inside: verdict.inside,
 		hits,
+		ocrHints,
 		ms: Date.now() - started,
 	};
 }

@@ -7,10 +7,11 @@
 import { MAX_TRIES } from '../twitch/store.js';
 import { collectTwitchExternalRefs } from '../video/bridge.js';
 import { pickChannelsFair } from '../video/channels.js';
+import { MIN_CONFIRMED_LENGTH_S } from '../video/soft-filter.js';
 import { cleanVideoId } from '../youtube/api.js';
 import { shouldSkipVideo as shouldSkipYoutubeVideo } from '../youtube/plan.js';
 import {
-	channelVideos, parseVkChannelUrl, resolveVkChannel, searchVideos, videosByIds,
+	channelVideos, parseVkChannelUrl, resolveVkChannel, searchVideos, videosByIds, VKVIDEO_MIN_LENGTH_S,
 } from './api.js';
 import { shouldSkipVkVideo } from './filter.js';
 
@@ -28,6 +29,10 @@ export const VK_SEARCH_QUERIES = [
 	'своя игра twitch',
 	'своя игра твич',
 	'своя игра солянка',
+	'своя гра',
+	'своя гра пак',
+	'sigame stream',
+	'sigame pack',
 ];
 
 export const VK_DEEP_SEARCH_QUERIES = [
@@ -36,8 +41,9 @@ export const VK_DEEP_SEARCH_QUERIES = [
 	'свояк игра',
 	'своячок',
 	'сигейм пак',
-	'sigame pack',
 	'сионлайн',
+	'своя гра стрім',
+	'sigame vod',
 	'своя игра аниме',
 	'своя игра игры',
 	'своя игра музыка',
@@ -141,9 +147,9 @@ export async function discover({
 	const externalYoutube = new Map(); // ytId → item для очереди YouTube
 	const candidates = new Map(); // vodId → { video, source }
 
-	const addCandidate = (v, source, { requireTitleMatch = true } = {}) => {
+	const addCandidate = (v, source, { requireTitleMatch = true, allowSoftTitle = false, minLength = VKVIDEO_MIN_LENGTH_S } = {}) => {
 		if (!v || !v.vodId) return 'invalid';
-		const chk = shouldSkipVkVideo(v, { requireTitleMatch });
+		const chk = shouldSkipVkVideo(v, { requireTitleMatch, allowSoftTitle, minLength });
 		if (chk.skip) {
 			if (chk.reason?.startsWith('внешняя')) {
 				skipped.external++;
@@ -153,9 +159,10 @@ export async function discover({
 						const ytChk = shouldSkipYoutubeVideo({
 							title: v.title,
 							channelTitle: v.channelTitle,
+							description: v.description,
 							length: v.length,
 							isLive: v.isLive,
-						}, { requireTitleMatch });
+						}, { requireTitleMatch, allowSoftTitle, minLength });
 						if (!ytChk.skip) {
 							externalYoutube.set(ytId, {
 								id: ytId,
@@ -229,7 +236,10 @@ export async function discover({
 				for (const id of missing || []) prunedExtraIds.push(id);
 				for (const [id, v] of videos) {
 					const ref = refById.get(id);
-					const reason = addCandidate(v, ref?.source || 'telegram', { requireTitleMatch: !ref?.sigameHint });
+					const reason = addCandidate(v, ref?.source || 'telegram', {
+						requireTitleMatch: !ref?.sigameHint,
+						minLength: MIN_CONFIRMED_LENGTH_S,
+					});
 					if (reason && !reason.includes('эфир')) prunedExtraIds.push(id);
 				}
 			} catch (e) {
@@ -284,7 +294,15 @@ export async function discover({
 			stats.channelsChecked++;
 			stats.channelRaw += vids.length;
 			checkedChannelIds.push(ch.channelId);
-			for (const v of vids) addCandidate(v, 'channel');
+			const y = channelYield.get(String(ch.channelId)) || { scanned: 0, withPacks: 0 };
+			const confirmed = y.withPacks >= 2 || ch.fromTwitch || ch.sigameVideos >= 2;
+			for (const v of vids) {
+				addCandidate(v, 'channel', {
+					requireTitleMatch: true,
+					allowSoftTitle: confirmed,
+					minLength: confirmed ? MIN_CONFIRMED_LENGTH_S : VKVIDEO_MIN_LENGTH_S,
+				});
+			}
 		} catch (e) {
 			if (stats.errors.length < 15) stats.errors.push(`канал ${ch.channelId}: ${e.message}`);
 		}

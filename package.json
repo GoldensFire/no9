@@ -45,7 +45,11 @@
     "rutube": "node --no-warnings scripts/rutube.js",
     "rutube:loop": "node --no-warnings scripts/rutube.js --backfill --loop",
     "tg:bridge": "node --no-warnings scripts/telegram-bridge.js",
-    "twitch:bridge": "node --no-warnings scripts/twitch-social-bridge.js"
+    "twitch:bridge": "node --no-warnings scripts/twitch-social-bridge.js",
+    "twitch:coplayers": "node --no-warnings scripts/twitch-coplayers.js",
+    "youtube:bridge": "node --no-warnings scripts/youtube-reverse-bridge.js",
+    "streams:rejudge": "node --no-warnings scripts/rejudge-hints.js",
+    "streams:pack-discovery": "node --no-warnings scripts/pack-discovery.js"
   },
   "engines": {
     "node": ">=22"

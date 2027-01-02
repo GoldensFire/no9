@@ -69,6 +69,48 @@
     "ruleName": "SIGame Ping Guard",
     "customMessage": "Здесь пинговать игровые роли нельзя."
   },
+  "backup": {
+    "enabled": true,
+    "autoEnabled": true,
+    "autoHourUtc": 4,
+    "skipIfUnchanged": true,
+    "retentionDaily": 7,
+    "retentionWeekly": 4,
+    "retentionMonthly": 3,
+    "maxStorageMB": 500,
+    "includeAssets": true,
+    "includeBans": true,
+    "includePins": true,
+    "includeInfoMessages": true,
+    "infoChannelIds": [],
+    "excludeCategoryIds": [],
+    "excludeChannelIds": [],
+    "excludeChannelRegex": "",
+    "ownerUserIds": [],
+    "syncTemplateCode": "",
+    "maxAttachmentMB": 10,
+    "maxInfoChannelMessages": 200,
+    "memberRolesMode": "none",
+    "memberRolesWhitelistIds": [],
+    "archive": {
+      "enabled": false,
+      "autoSync": false,
+      "channelIds": [],
+      "maxMessagesPerSync": 500
+    },
+    "guard": {
+      "enabled": false,
+      "driftReportEnabled": true,
+      "driftReportChannelId": "",
+      "antiNukeEnabled": false,
+      "windowSec": 30,
+      "maxChannelDeletes": 3,
+      "maxRoleDeletes": 3,
+      "maxBans": 5,
+      "kickCompromisedBots": true,
+      "trustedUserIds": []
+    }
+  },
   "bypassRoleIds": [],
   "bypassRoleNames": [
     "Автор игры — Владимир Хиль",

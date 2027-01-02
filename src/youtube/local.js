@@ -19,7 +19,8 @@ import { analyzeFrame } from '../twitch/match.js';
 import { linesOf, ocrPool } from '../twitch/ocr.js';
 import { grid, merge, openings, STEP } from '../twitch/plan.js';
 import { inspectShowman, judgeHostBot, MINI_FILTER } from '../twitch/showman.js';
-import { collectHits, collectNames, judge } from '../twitch/verdict.js';
+import { collectHits, collectNames, collectQuestionHits, judge } from '../twitch/verdict.js';
+import { packOcrHints } from '../video/hints.js';
 import { parseChapterTimestamps } from './plan.js';
 
 const execFileAsync = promisify(execFile);
@@ -177,6 +178,8 @@ export function createLocalScanner({ jobs = 8, cookies = null, cookiesFromBrowse
 	const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'yt-local-'));
 	const ck = resolveCookiesOption({ cookies, cookiesFromBrowser });
 
+	const recognize = ocrPool(workers);
+
 	return {
 		...tools,
 		workers,
@@ -185,8 +188,11 @@ export function createLocalScanner({ jobs = 8, cookies = null, cookiesFromBrowse
 		cookiesFromBrowser: ck.cookiesFromBrowser,
 		cookiesCopy: null,
 		cookiesSourceMtime: 0,
-		recognize: ocrPool(workers),
-		close: () => fs.rmSync(tmp, { recursive: true, force: true }),
+		recognize,
+		close: () => {
+			recognize?.close?.();
+			fs.rmSync(tmp, { recursive: true, force: true });
+		},
 	};
 }
 
@@ -426,7 +432,16 @@ export async function scanYoutubeVideoLocal(video, ctx) {
 					const lines = linesOf(tsv);
 					const host = rgb ? await inspectShowman(rgb, lines, png, showmanState) : null;
 					const an = analyzeFrame(lines, ctx.index);
-					frames.set(t, { t, matches: an.matches, names: an.names, sign: an.sign, words: frameWords(lines), host });
+					frames.set(t, {
+						t,
+						matches: an.matches,
+						names: an.names,
+						qMatches: an.qMatches,
+						sign: an.sign,
+						words: frameWords(lines),
+						host,
+						rawLines: an.sign ? lines : null,
+					});
 					consecutiveErrors = 0;
 				} catch (e) {
 					errors++;
@@ -524,7 +539,8 @@ export async function scanYoutubeVideoLocal(video, ctx) {
 	let shot = [...frames.values()].sort((a, b) => a.t - b.t);
 	let hits = collectHits(shot);
 	let names = collectNames(shot);
-	let verdict = judge(hits, ctx.index, names);
+	let signs = shot.filter(f => f.sign).length;
+	let verdict = judge(hits, ctx.index, names, undefined, { qHits: collectQuestionHits(shot), signs });
 
 	const near2 = verdict.near.filter(n => n.themes >= 2);
 	if (near2.length) {
@@ -535,7 +551,8 @@ export async function scanYoutubeVideoLocal(video, ctx) {
 			shot = [...frames.values()].sort((a, b) => a.t - b.t);
 			hits = collectHits(shot);
 			names = collectNames(shot);
-			verdict = judge(hits, ctx.index, names);
+			signs = shot.filter(f => f.sign).length;
+			verdict = judge(hits, ctx.index, names, undefined, { qHits: collectQuestionHits(shot), signs });
 		}
 	}
 
@@ -564,19 +581,24 @@ export async function scanYoutubeVideoLocal(video, ctx) {
 		p.hostBot = judgeHostBot(shot, p);
 	}
 
+	const ocrHints = verdict.packs.length === 0 && signs >= 5
+		? packOcrHints(shot.filter(f => f.sign && f.rawLines?.length))
+		: null;
+
 	return {
 		status: 'done',
 		engine: 'local',
 		calls: 0,
 		tokensIn: 0,
 		frames: shot.length,
-		signs: shot.filter(f => f.sign).length,
+		signs,
 		planKey: LOCAL_PLAN_KEY,
 		packs: verdict.packs,
 		near: verdict.near,
 		names: verdict.names,
 		inside: verdict.inside,
 		hits,
+		ocrHints,
 		errors,
 		lastError,
 		ms: Date.now() - started,

@@ -14,6 +14,7 @@
 
 import { parseRutubeChannelUrl, parseRutubeVideoRef, resolveRutubeChannel } from '../rutube/api.js';
 import { SIGAME_TITLE_RE } from '../twitch/plan.js';
+import { knownVods, parseTwitchChannelLogin, upsertSeenChannels } from '../twitch/store.js';
 import { channelRecords, parseVkliveBlogUrl, parseVkliveRecordRef } from '../vklive/api.js';
 import { parseVkChannelUrl, parseVkVideoRef, resolveVkChannel } from '../vkvideo/api.js';
 import { cleanVideoId, parseYoutubeChannelRef, resolveChannels } from '../youtube/api.js';
@@ -127,9 +128,20 @@ export function parseTelegramPreviewHtml(html, slug = '') {
 	return posts;
 }
 
-/** Прочитать публичную ленту https://t.me/s/<slug> (последние ~20 постов). */
-export async function fetchTelegramPosts(slug) {
-	const target = `https://t.me/s/${encodeURIComponent(slug)}`;
+/** Извлечь минимальный числовой ID поста со страницы t.me/s/<slug> для пагинации ?before=. */
+function minPostNumFromHtml(html) {
+	let min = Infinity;
+	for (const m of String(html || '').matchAll(/data-post="[^"/]+\/(\d+)"/gi)) {
+		const n = Number(m[1]);
+		if (Number.isFinite(n) && n > 0 && n < min) min = n;
+	}
+	return Number.isFinite(min) ? min : null;
+}
+
+/** Прочитать одну страницу публичной ленты https://t.me/s/<slug>[?before=N] с ретраями. */
+export async function fetchTelegramPosts(slug, { before = null } = {}) {
+	const base = `https://t.me/s/${encodeURIComponent(slug)}`;
+	const target = before ? `${base}?before=${encodeURIComponent(before)}` : base;
 	const relayUrl = (process.env.OUTBOUND_RELAY_URL || process.env.OUTBOUND_PROXY_URL || '').trim().replace(/\/+$/, '');
 	const relaySecret = (process.env.OUTBOUND_RELAY_SECRET || process.env.OUTBOUND_PROXY_SECRET || '').trim();
 	const useRelay = Boolean(relayUrl && relaySecret);
@@ -137,17 +149,89 @@ export async function fetchTelegramPosts(slug) {
 	const headers = { 'User-Agent': UA, Accept: 'text/html,application/xhtml+xml' };
 	if (useRelay) headers['X-Relay-Secret'] = relaySecret;
 
-	const r = await fetch(url, {
-		headers,
-		redirect: useRelay ? 'manual' : 'follow',
-		signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
-	});
-	if (r.status === 404 || r.status === 410 || (r.status >= 300 && r.status < 400)) {
-		return { ok: false, status: r.status, posts: [] };
+	let lastErr = null;
+	for (let attempt = 1; attempt <= 3; attempt++) {
+		try {
+			const r = await fetch(url, {
+				headers,
+				redirect: useRelay ? 'manual' : 'follow',
+				signal: AbortSignal.timeout(FETCH_TIMEOUT_MS),
+			});
+			if (r.status === 404 || r.status === 410 || (r.status >= 300 && r.status < 400)) {
+				return { ok: false, status: r.status, posts: [], minPostNum: null };
+			}
+			if (r.status === 429 || r.status >= 500) {
+				lastErr = new Error(`Telegram HTTP ${r.status}`);
+				if (attempt < 3) {
+					await sleep(1500 * attempt);
+					continue;
+				}
+				throw lastErr;
+			}
+			if (!r.ok) throw new Error(`Telegram HTTP ${r.status}`);
+			const html = await r.text();
+			return {
+				ok: true,
+				status: r.status,
+				posts: parseTelegramPreviewHtml(html, slug),
+				minPostNum: minPostNumFromHtml(html),
+			};
+		} catch (err) {
+			lastErr = err;
+			if (attempt < 3) {
+				await sleep(1500 * attempt);
+				continue;
+			}
+			throw lastErr;
+		}
 	}
-	if (!r.ok) throw new Error(`Telegram HTTP ${r.status}`);
-	const html = await r.text();
-	return { ok: true, status: r.status, posts: parseTelegramPreviewHtml(html, slug) };
+	throw lastErr || new Error('Telegram fetch failed');
+}
+
+/** Прочитать до maxPages страниц ленты t.me/s/<slug> вглубь по ?before=. */
+async function fetchTelegramChannelHistory(slug, { maxPages = 1 } = {}) {
+	const pages = Math.max(1, Math.min(4, Number(maxPages) || 1));
+	const all = [];
+	let before = null;
+	let anyOk = false;
+
+	for (let p = 0; p < pages; p++) {
+		const res = await fetchTelegramPosts(slug, { before });
+		if (!res.ok) break;
+		anyOk = true;
+		if (res.posts.length) all.push(...res.posts);
+		if (!res.minPostNum || res.minPostNum <= 1 || res.minPostNum === before) break;
+		before = res.minPostNum;
+		if (p + 1 < pages) await sleep(250);
+	}
+	return { ok: anyOk, posts: all };
+}
+
+function parseYoutubePlaylistId(rawUrl) {
+	let u;
+	try {
+		u = new URL(rawUrl);
+	} catch {
+		return null;
+	}
+	const host = u.hostname.toLowerCase().replace(/^(?:www\.|m\.)/, '');
+	if (host !== 'youtube.com' && host !== 'youtube-nocookie.com') return null;
+	const list = String(u.searchParams.get('list') || '').trim();
+	if (!/^(?:PL|UU|FL)[A-Za-z0-9_-]{10,}$/.test(list)) return null;
+	return list;
+}
+
+function parseTwitchVodId(rawUrl) {
+	let u;
+	try {
+		u = new URL(rawUrl);
+	} catch {
+		return null;
+	}
+	const host = u.hostname.toLowerCase().replace(/^(?:www\.|m\.)/, '');
+	if (host !== 'twitch.tv') return null;
+	const m = /^\/videos\/(\d{6,})(?:[/?#]|$)/.exec(u.pathname);
+	return m ? m[1] : null;
 }
 
 function parseYoutubeVideoUrl(rawUrl) {
@@ -169,25 +253,45 @@ function parseYoutubeVideoUrl(rawUrl) {
 	return null;
 }
 
-/** Классифицировать ссылки из постов Telegram по площадкам (видео + каналы). */
+/** Классифицировать ссылки из постов Telegram по площадкам (видео + плейлисты + каналы). */
 export function extractPlatformLinksFromPosts(posts) {
 	const videos = {
 		youtube: new Map(),
 		vkvideo: new Map(),
 		vklive: new Map(),
 		rutube: new Map(),
+		twitch: new Map(),
+	};
+	const playlists = {
+		youtube: new Map(),
 	};
 	const channels = {
 		youtube: new Map(),
 		vkvideo: new Map(),
 		vklive: new Map(),
 		rutube: new Map(),
+		twitch: new Set(),
 	};
 
 	const putVideo = (platform, id, post) => {
 		const prev = videos[platform].get(id);
 		if (!prev) {
 			videos[platform].set(id, {
+				id,
+				sigameHint: Boolean(post.sigameHint),
+				slug: post.slug,
+				postedAt: post.postedAt || 0,
+				source: `telegram:${post.slug}`,
+			});
+		} else if (post.sigameHint && !prev.sigameHint) {
+			prev.sigameHint = true;
+		}
+	};
+
+	const putPlaylist = (id, post) => {
+		const prev = playlists.youtube.get(id);
+		if (!prev) {
+			playlists.youtube.set(id, {
 				id,
 				sigameHint: Boolean(post.sigameHint),
 				slug: post.slug,
@@ -208,13 +312,16 @@ export function extractPlatformLinksFromPosts(posts) {
 				continue;
 			}
 
-			// 1. YouTube
+			// 1. YouTube (видео, плейлисты и каналы)
 			if (host === 'youtube.com' || host === 'youtu.be' || host === 'youtube-nocookie.com') {
+				const plId = parseYoutubePlaylistId(url);
+				if (plId) putPlaylist(plId, post);
 				const ytId = parseYoutubeVideoUrl(url);
 				if (ytId) {
 					putVideo('youtube', ytId, post);
 					continue;
 				}
+				if (plId) continue;
 				const ytCh = parseYoutubeChannelRef(url);
 				if (ytCh) {
 					const k = `${ytCh.kind}:${ytCh.value}`.toLowerCase();
@@ -264,6 +371,18 @@ export function extractPlatformLinksFromPosts(posts) {
 				if (rtCh && !channels.rutube.has(rtCh.key)) {
 					channels.rutube.set(rtCh.key, { ...rtCh, slug: post.slug });
 				}
+				continue;
+			}
+
+			// 5. Twitch (VOD и каналы)
+			if (host === 'twitch.tv') {
+				const vodId = parseTwitchVodId(url);
+				if (vodId) {
+					putVideo('twitch', vodId, post);
+					continue;
+				}
+				const login = parseTwitchChannelLogin(url);
+				if (login) channels.twitch.add(login);
 			}
 		}
 	}
@@ -274,12 +393,17 @@ export function extractPlatformLinksFromPosts(posts) {
 			vkvideo: [...videos.vkvideo.values()],
 			vklive: [...videos.vklive.values()],
 			rutube: [...videos.rutube.values()],
+			twitch: [...videos.twitch.values()],
+		},
+		playlists: {
+			youtube: [...playlists.youtube.values()],
 		},
 		channels: {
 			youtube: [...channels.youtube.values()],
 			vkvideo: [...channels.vkvideo.values()],
 			vklive: [...channels.vklive.values()],
 			rutube: [...channels.rutube.values()],
+			twitch: [...channels.twitch],
 		},
 	};
 }
@@ -295,7 +419,8 @@ export function options(argv = process.argv.slice(2)) {
 		: null;
 	return {
 		channels: channels && channels.length ? channels : null,
-		limit: a.limit !== undefined ? Number(a.limit) : 300,
+		limit: a.limit !== undefined ? Number(a.limit) : 500,
+		pages: a.pages !== undefined ? Math.max(1, Math.min(4, Number(a.pages) || 1)) : 1,
 		syncChannels: !!a['sync-channels'],
 		noBridge: !!a['no-bridge'],
 		dry: !!a.dry,
@@ -341,8 +466,10 @@ export async function run(o = options()) {
 	for (const ch of queue) {
 		const slug = String(ch.channel_id || '').trim();
 		if (!slug) continue;
+		// Для новых (ещё не проверявшихся) каналов копаем 3 страницы (?before=), для регулярного ежедневного обхода — o.pages (по умолчанию 1)
+		const maxPages = !ch.last_checked_at ? Math.max(3, o.pages) : o.pages;
 		try {
-			const { ok, posts } = await fetchTelegramPosts(slug);
+			const { ok, posts } = await fetchTelegramChannelHistory(slug, { maxPages });
 			checkedSlugs.push(slug);
 			if (ok && posts.length) {
 				allPosts.push(...posts);
@@ -357,35 +484,46 @@ export async function run(o = options()) {
 	const extracted = extractPlatformLinksFromPosts(allPosts);
 	const counts = {
 		ytVideos: extracted.videos.youtube.length,
+		ytPlaylists: extracted.playlists.youtube.length,
 		vkVideos: extracted.videos.vkvideo.length,
 		vklVideos: extracted.videos.vklive.length,
 		rtVideos: extracted.videos.rutube.length,
+		twVideos: extracted.videos.twitch.length,
 		ytChannels: extracted.channels.youtube.length,
 		vkChannels: extracted.channels.vkvideo.length,
 		vklChannels: extracted.channels.vklive.length,
 		rtChannels: extracted.channels.rutube.length,
+		twChannels: extracted.channels.twitch.length,
 	};
 
-	let enqueued = { youtube: 0, vkvideo: 0, vklive: 0, rutube: 0 };
-	let addedChannels = { youtube: 0, vkvideo: 0, vklive: 0, rutube: 0 };
+	let enqueued = { youtube: 0, youtube_playlists: 0, vkvideo: 0, vklive: 0, rutube: 0, twitch: 0 };
+	let addedChannels = { youtube: 0, vkvideo: 0, vklive: 0, rutube: 0, twitch: 0 };
 
 	if (useD1) {
 		if (checkedSlugs.length) {
 			await markExtChannelsChecked(TG_PLATFORM, checkedSlugs);
 		}
 
-		// Помещаем неизвестные видео в очереди платформ
-		const [ytKnown, vkKnown, vklKnown, rtKnown] = await Promise.all([
+		// Помещаем неизвестные видео и плейлисты в очереди платформ
+		const [ytKnown, vkKnown, vklKnown, rtKnown, twKnown] = await Promise.all([
 			knownYoutubeVideos(),
 			knownExtVideos('vkvideo'),
 			knownExtVideos('vklive'),
 			knownExtVideos('rutube'),
+			knownVods(),
 		]);
 
 		enqueued.youtube = await enqueueTelegramVideos('youtube', extracted.videos.youtube, new Set(ytKnown.keys()));
+		enqueued.youtube_playlists = await enqueueTelegramVideos('youtube_playlists', extracted.playlists.youtube);
 		enqueued.vkvideo = await enqueueTelegramVideos('vkvideo', extracted.videos.vkvideo, new Set([...vkKnown.keys()].map(k => k.replace(/^vk:/, ''))));
 		enqueued.vklive = await enqueueTelegramVideos('vklive', extracted.videos.vklive, new Set([...vklKnown.keys()].map(k => k.replace(/^vkl:/, ''))));
 		enqueued.rutube = await enqueueTelegramVideos('rutube', extracted.videos.rutube, new Set([...rtKnown.keys()].map(k => k.replace(/^rt:/, ''))));
+		enqueued.twitch = await enqueueTelegramVideos('twitch', extracted.videos.twitch, new Set(twKnown.keys()));
+
+		// Новые каналы Twitch → twitch_seen_channels
+		if (extracted.channels.twitch.length) {
+			addedChannels.twitch = await upsertSeenChannels(extracted.channels.twitch);
+		}
 
 		// Новые каналы YouTube
 		if (extracted.channels.youtube.length) {
@@ -481,9 +619,9 @@ export async function run(o = options()) {
 
 	console.log(
 		`Итог Telegram-моста: каналов проверено ${checkedSlugs.length} (ошибок ${fetchErrors}), постов со ссылками ${allPosts.length}.\n`
-		+ `  Найдено ссылок на видео: YT=${counts.ytVideos}, VK=${counts.vkVideos}, VKLive=${counts.vklVideos}, Rutube=${counts.rtVideos}.\n`
-		+ `  В очередь D1: YT=+${enqueued.youtube}, VK=+${enqueued.vkvideo}, VKLive=+${enqueued.vklive}, Rutube=+${enqueued.rutube}.\n`
-		+ `  Новых каналов: YT=+${addedChannels.youtube}, VK=+${addedChannels.vkvideo}, VKLive=+${addedChannels.vklive}, Rutube=+${addedChannels.rutube}.`,
+		+ `  Найдено ссылок: YT=${counts.ytVideos} (плейлистов ${counts.ytPlaylists}), VK=${counts.vkVideos}, VKLive=${counts.vklVideos}, Rutube=${counts.rtVideos}, Twitch=${counts.twVideos}.\n`
+		+ `  В очередь D1: YT=+${enqueued.youtube} (плейлистов +${enqueued.youtube_playlists}), VK=+${enqueued.vkvideo}, VKLive=+${enqueued.vklive}, Rutube=+${enqueued.rutube}, Twitch=+${enqueued.twitch}.\n`
+		+ `  Новых каналов: YT=+${addedChannels.youtube}, VK=+${addedChannels.vkvideo}, VKLive=+${addedChannels.vklive}, Rutube=+${addedChannels.rutube}, Twitch=+${addedChannels.twitch}.`,
 	);
 
 	return { checked: checkedSlugs.length, fetchErrors, counts, enqueued, addedChannels, bridgeStats };

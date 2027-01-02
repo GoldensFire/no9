@@ -33,8 +33,13 @@ function runLocal(cmd, args, opts = {}) {
 }
 
 function main() {
-	console.log('\n───── 1. Локальный прогон 20 приёмочных тестов ─────');
-	runLocal(process.execPath, ['--no-warnings', '--test', path.join(botDir, 'test', 'acceptance.test.js')]);
+	console.log('\n───── 1. Локальный прогон автотестов бота ─────');
+	runLocal(process.execPath, [
+		'--no-warnings',
+		'--test',
+		path.join(botDir, 'test', 'acceptance.test.js'),
+		path.join(botDir, 'test', 'backup.test.js'),
+	]);
 
 	console.log('\n───── 2. Упаковка services/sigame-ping-bot ─────');
 	const stamp = new Date().toISOString().replace(/[:.]/g, '-').slice(0, 19);
@@ -150,11 +155,11 @@ User=sigame-bot
 Group=sigame-bot
 WorkingDirectory=/srv/sigame-ping-bot
 EnvironmentFile=/etc/sigame-ping-bot/env
-ExecStart=/usr/bin/node --no-warnings --max-old-space-size=96 /srv/sigame-ping-bot/src/index.js
+ExecStart=/usr/bin/node --no-warnings --max-old-space-size=160 /srv/sigame-ping-bot/src/index.js
 Restart=always
 RestartSec=5
-MemoryHigh=144M
-MemoryMax=192M
+MemoryHigh=224M
+MemoryMax=288M
 CPUQuota=15%
 NoNewPrivileges=true
 ProtectSystem=strict

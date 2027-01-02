@@ -5,6 +5,7 @@ import { frameWords, themeWordsOf } from '../twitch/marks.js';
 import { analyzeFrame } from '../twitch/match.js';
 import { judgeHostBotGemini } from '../twitch/showman.js';
 import { collectHits, collectNames, judge } from '../twitch/verdict.js';
+import { packOcrHints } from '../video/hints.js';
 import { BadSliceError, VideoAccessError, VideoUnprocessableError } from './gemini.js';
 import { planDrillDown, planKey, planSlices } from './plan.js';
 
@@ -130,6 +131,7 @@ export async function scanYoutubeVideo(video, ctx) {
 	const batches = planSlices(video);
 	const scannedClips = [];
 	const frames = [];
+	const hintFrames = [];
 	const playerBatches = [];
 	const hostClips = [];
 	const seenThemeTexts = new Set();
@@ -175,6 +177,7 @@ export async function scanYoutubeVideo(video, ctx) {
 		for (const [t, rawLines] of byTime) {
 			const analyzed = analyzeFrame(rawLines, ctx.index);
 			frames.push({ t, matches: analyzed.matches, names: analyzed.names });
+			hintFrames.push({ t, rawLines });
 		}
 
 		if (res.players.length) {
@@ -319,6 +322,13 @@ export async function scanYoutubeVideo(video, ctx) {
 		p.hostBot = judgeHostBotGemini(hostClips, p, singlePack);
 	}
 
+	const ocrHints = verdict.packs.length === 0 && signs >= 1 && hintFrames.length > 0
+		? packOcrHints(hintFrames, {
+			players: playerBatches.map(b => [b.t, [...b.words].join(' ')]),
+			hostBot: judgeHostBotGemini(hostClips, { from: 0, to: Math.floor(video.length || 0) }, true),
+		})
+		: null;
+
 	return {
 		status: 'done',
 		calls,
@@ -330,6 +340,7 @@ export async function scanYoutubeVideo(video, ctx) {
 		names: verdict.names,
 		inside: verdict.inside,
 		hits,
+		ocrHints,
 		errors: failed,
 		lastError,
 	};

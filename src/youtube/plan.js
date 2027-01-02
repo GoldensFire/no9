@@ -11,11 +11,13 @@
 //   - каждый срез строго ограничен сверху (duration - 5 с), чтобы не ловить 400.
 
 import { isSvoyakShow, SIGAME_TITLE_RE } from '../twitch/plan.js';
+import { hasSigameInMetadata, isSoftSigameTitle, isStrongPackTitle, MIN_CONFIRMED_LENGTH_S } from '../video/soft-filter.js';
 
 export const PLAN_VERSION = 'yt-v3';
 
-/** Минимальная длина ролика (15 мин): отсекает шортсы, нарезки, гайды и песню Sigame. */
+/** Минимальная длина ролика (15 мин для общего поиска; 10 мин для подтверждённых каналов/плейлистов). */
 export const MIN_LENGTH_S = 900;
+export { MIN_CONFIRMED_LENGTH_S };
 
 /** Длина одного среза, частота кадров и размер батча. */
 export const CLIP_LEN_S = 12;
@@ -34,7 +36,12 @@ const STALKER_RE = /народная\s+солянка|\bs\.?t\.?a\.?l\.?k\.?e\.?
 const GUIDE_TITLE_RE = /как\s+(?:создать|сделать|написать|собрать|скачать)\s+(?:свой\s+)?пак|гайд.*(?:sigame|сигейм|си\s*гейм)|(?:sigame|сигейм|си\s*гейм).*гайд|how\s+to\s+(?:create|make).*sigame|siquester|siq\s*editor|туториал.*(?:sigame|пак)/i;
 const CHAPTER_SIGAME_RE = /\bsi\s*-?\s*game|(?:си|со)?си\s*-?\s*(?:г[еэ]йм|гам[еа])|си[шж](?:еч)?к[ауеиой]|своя\s+игра|свою\s+игру|своя\s+гра|свою\s+гру|(?:по|в)\s+[«"„'“]?своей\s+игр|свояк|(?<![а-яё])пак(?![а-яё])/i;
 
-function checkTitleAndChannel(title, channelTitle, requireTitleMatch) {
+function checkTitleAndChannel(title, channelTitle, {
+	requireTitleMatch = true,
+	allowSoftTitle = false,
+	allowStrongPackTitle = false,
+	video = null,
+} = {}) {
 	const t = String(title || '');
 	const ch = String(channelTitle || '').trim();
 
@@ -47,6 +54,9 @@ function checkTitleAndChannel(title, channelTitle, requireTitleMatch) {
 	if (isSvoyakShow({ title: t, game: '' })) return { skip: true, reason: 'шоу / геймдев / спам' };
 
 	if (requireTitleMatch && !SIGAME_TITLE_RE.test(t)) {
+		if (video && hasSigameInMetadata(video)) return { skip: false };
+		if (allowSoftTitle && isSoftSigameTitle(t)) return { skip: false };
+		if (allowStrongPackTitle && isStrongPackTitle(t)) return { skip: false };
 		return { skip: true, reason: 'в названии нет SIGame' };
 	}
 	return { skip: false };
@@ -57,28 +67,51 @@ function checkTitleAndChannel(title, channelTitle, requireTitleMatch) {
  * если длина ещё неизвестна (0 в Data API v3), по длине не отсеиваем — это проверит shouldSkipVideo.
  *
  * @param {{ title?: string, channelTitle?: string, length?: number, isLive?: boolean }} preview
- * @param {{ requireTitleMatch?: boolean }} [opts]
+ * @param {{ requireTitleMatch?: boolean, allowSoftTitle?: boolean, allowStrongPackTitle?: boolean, minLength?: number }} [opts]
  */
-export function shouldSkipPreview(preview, { requireTitleMatch = true } = {}) {
+export function shouldSkipPreview(preview, {
+	requireTitleMatch = true,
+	allowSoftTitle = false,
+	allowStrongPackTitle = false,
+	minLength = MIN_LENGTH_S,
+} = {}) {
 	if (!preview) return { skip: false };
 	if (preview.isLive) return { skip: true, reason: 'прямой эфир / анонс' };
-	if (preview.length > 0 && preview.length < MIN_LENGTH_S) return { skip: true, reason: 'короче 15 мин' };
+	if (preview.length > 0 && preview.length < minLength) {
+		return { skip: true, reason: minLength < MIN_LENGTH_S ? 'короче 10 мин' : 'короче 15 мин' };
+	}
 	if (!preview.title) return { skip: false };
-	return checkTitleAndChannel(preview.title, preview.channelTitle, requireTitleMatch);
+	return checkTitleAndChannel(preview.title, preview.channelTitle, {
+		requireTitleMatch,
+		allowSoftTitle,
+		allowStrongPackTitle,
+	});
 }
 
 /**
  * Проверить, надо ли отбросить ролик ещё до обращения к Gemini / локальному OCR.
  *
- * @param {{ title, channelTitle, length, isLive }} video
- * @param {{ requireTitleMatch?: boolean }} [opts]
+ * @param {{ title, channelTitle, description?, tags?, length, isLive }} video
+ * @param {{ requireTitleMatch?: boolean, allowSoftTitle?: boolean, allowStrongPackTitle?: boolean, minLength?: number }} [opts]
  * @returns {{ skip: boolean, reason?: string }}
  */
-export function shouldSkipVideo(video, { requireTitleMatch = true } = {}) {
+export function shouldSkipVideo(video, {
+	requireTitleMatch = true,
+	allowSoftTitle = false,
+	allowStrongPackTitle = false,
+	minLength = MIN_LENGTH_S,
+} = {}) {
 	if (!video) return { skip: true, reason: 'нет данных видео' };
 	if (video.isLive) return { skip: true, reason: 'прямой эфир / анонс' };
-	if (!video.length || video.length < MIN_LENGTH_S) return { skip: true, reason: 'короче 15 мин' };
-	return checkTitleAndChannel(video.title, video.channelTitle, requireTitleMatch);
+	if (!video.length || video.length < minLength) {
+		return { skip: true, reason: minLength < MIN_LENGTH_S ? 'короче 10 мин' : 'короче 15 мин' };
+	}
+	return checkTitleAndChannel(video.title, video.channelTitle, {
+		requireTitleMatch,
+		allowSoftTitle,
+		allowStrongPackTitle,
+		video,
+	});
 }
 
 /**

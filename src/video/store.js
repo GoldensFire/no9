@@ -4,7 +4,7 @@
 
 import { askRows } from '../../scripts/deploy/d1.js';
 import { PLATFORM_PREFIX } from '../stream-platform.js';
-import { ensureSchema, linkGames, notifyStreamOwners, savePackStreams } from '../twitch/store.js';
+import { ensureSchema, linkGames, notifyStreamOwners, parseTwitchChannelLogin, savePackStreams } from '../twitch/store.js';
 
 const EXT_SCHEMA = [
 	`CREATE TABLE IF NOT EXISTS ext_videos (
@@ -82,14 +82,43 @@ export async function extChannelYieldStats(platform) {
 	}]));
 }
 
-/** Подтверждённые Twitch-логины (signs >= 5 или есть в pack_streams) для моста socialMedias. */
+/**
+ * Подтверждённые Twitch-логины для моста socialMedias:
+ *   1) twitch_vods (signs >= 5 или есть в pack_streams);
+ *   2) twitch_seen_channels (живые SIGame-стримеры, включая ~300 каналов без VOD!);
+ *   3) user_twitch (привязанные аккаунты стримеров на сайте);
+ *   4) author_texts.twitch (ссылки авторов паков).
+ */
 export async function confirmedTwitchLogins() {
-	const rows = await askRows(`SELECT DISTINCT LOWER(channel) AS login FROM twitch_vods
+	const out = new Set();
+	const add = raw => {
+		const l = String(raw || '').trim().toLowerCase();
+		if (l && /^[a-z0-9_]{3,25}$/.test(l)) out.add(l);
+	};
+
+	const vodRows = await askRows(`SELECT DISTINCT LOWER(channel) AS login FROM twitch_vods
 		WHERE status = 'done' AND (
 			signs >= 5
 			OR vod_id IN (SELECT DISTINCT vod_id FROM pack_streams WHERE vod_id NOT LIKE '%:%')
 		)`);
-	return rows.map(r => String(r.login)).filter(Boolean);
+	for (const r of vodRows) add(r.login);
+
+	try {
+		const seenRows = await askRows('SELECT DISTINCT LOWER(channel) AS login FROM twitch_seen_channels');
+		for (const r of seenRows) add(r.login);
+	} catch { /* опционально */ }
+
+	try {
+		const utRows = await askRows("SELECT DISTINCT LOWER(login) AS login FROM user_twitch WHERE login IS NOT NULL AND login <> ''");
+		for (const r of utRows) add(r.login);
+	} catch { /* опционально */ }
+
+	try {
+		const atRows = await askRows("SELECT twitch FROM author_texts WHERE twitch IS NOT NULL AND twitch <> ''");
+		for (const r of atRows) add(parseTwitchChannelLogin(r.twitch));
+	} catch { /* опционально */ }
+
+	return [...out];
 }
 
 /** Служебные метки времени и JSON в twitch_kv. */

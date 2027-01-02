@@ -9,6 +9,7 @@ import { local as localD1 } from '../../scripts/deploy/options.js';
 import { buildIndexAuto } from '../twitch/index.js';
 import { isSigame } from '../twitch/plan.js';
 import { createHlsScanner, HLS_PLAN_KEY, scanHlsVideo } from '../video/hls.js';
+import { syncVideoOcrHints } from '../video/hints.js';
 import { details, markdown, writeSummary } from '../video/report.js';
 import {
 	aliveExtVideos, confirmedTwitchLogins, ensureExtSchema, extChannelYieldStats,
@@ -320,6 +321,7 @@ export async function run(o = options()) {
 								planKey: res.planKey,
 								error: res.error,
 							}]);
+							await syncVideoOcrHints(v.vodId, PLATFORM, res).catch(() => {});
 							processedTgIds.add(v.id);
 							consecutiveD1Errors = 0;
 						} catch (d1Err) {
